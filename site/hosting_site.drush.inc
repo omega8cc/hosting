@@ -217,16 +217,44 @@ function hosting_site_post_hosting_install_task($task, $data) {
     node_save($task->ref);
 
     if ($context['login_link']) {
-      drush_log(dt('One-time login link generated; the site page offers it for 24 hours to users allowed to reset the password.'));
-      // we need to store the timestamp too because expire only means it can be deleted
-      // after an amount of time, not will be deleted.
-      $cache = array(
-        'expire' => strtotime("+24 hours"),
-        'link' => $context['login_link'],
-      );
-      cache_set('hosting:site:' . $task->ref->nid . ':login_link', $cache, 'cache', $cache['expire'] );
+      if (!empty($context['grav_admin_password'])) {
+        drush_log(dt('New admin password made; the site page shows it once, for 24 hours, to users allowed to reset the password.'));
+      }
+      else {
+        drush_log(dt('One-time login link generated; the site page offers it for 24 hours to users allowed to reset the password.'));
+      }
+      _hosting_site_cache_login_link($task->ref->nid, $context);
     }
   }
+}
+
+/**
+ * Keep a task's login link for the site page, for 24 hours.
+ *
+ * A Grav site has no one-time link: its install and Reset login make a new
+ * admin password instead, so the password is kept with the link and the site
+ * page shows it once (hosting_site_goto()). It never reaches the task log or
+ * the site's record, and it is kept in the panel's own database, never in the
+ * shared cache (hosting_site_login_store()).
+ */
+function _hosting_site_cache_login_link($nid, $context) {
+  // The timestamp is kept too: a cache expiry only says when the entry may be
+  // deleted, not that it will be.
+  $cache = array(
+    'expire' => strtotime("+24 hours"),
+    'link' => $context['login_link'],
+  );
+  if (!empty($context['grav_admin_password'])) {
+    $cache['username'] = isset($context['grav_admin_username']) ? $context['grav_admin_username'] : '';
+    $cache['password'] = $context['grav_admin_password'];
+  }
+  $cid = 'hosting:site:' . $nid . ':login_link';
+  // A link an older panel kept in the shared cache for this site. Cleared
+  // first: where the configured cache is this table, a clear after the write
+  // would delete the new entry.
+  cache_clear_all($cid, 'cache');
+  hosting_site_login_store()->set($cid, $cache, $cache['expire']);
+  hosting_site_login_store_prune('hosting:site:');
 }
 
 /**
@@ -471,13 +499,7 @@ function hosting_site_post_hosting_login_reset_task($task, $data) {
 
     $context = $data['context'];
     if ($context['login_link']) {
-      // we need to store the timestamp too because expire only means it can be deleted
-      // after an amount of time, not will be deleted.
-      $cache = array(
-        'expire' => strtotime("+24 hours"),
-        'link' => $context['login_link'],
-      );
-      cache_set('hosting:site:' . $task->ref->nid . ':login_link', $cache, 'cache', $cache['expire'] );
+      _hosting_site_cache_login_link($task->ref->nid, $context);
     }
   }
 }
