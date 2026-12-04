@@ -234,7 +234,8 @@ function hosting_site_post_hosting_install_task($task, $data) {
  * A Grav site has no one-time link: its install and Reset login make a new
  * admin password instead, so the password is kept with the link and the site
  * page shows it once (hosting_site_goto()). It never reaches the task log or
- * the site's record.
+ * the site's record, and it is kept in the panel's own database, never in the
+ * shared cache (hosting_site_login_store()).
  */
 function _hosting_site_cache_login_link($nid, $context) {
   // The timestamp is kept too: a cache expiry only says when the entry may be
@@ -247,7 +248,13 @@ function _hosting_site_cache_login_link($nid, $context) {
     $cache['username'] = isset($context['grav_admin_username']) ? $context['grav_admin_username'] : '';
     $cache['password'] = $context['grav_admin_password'];
   }
-  cache_set('hosting:site:' . $nid . ':login_link', $cache, 'cache', $cache['expire']);
+  $cid = 'hosting:site:' . $nid . ':login_link';
+  // A link an older panel kept in the shared cache for this site. Cleared
+  // first: where the configured cache is this table, a clear after the write
+  // would delete the new entry.
+  cache_clear_all($cid, 'cache');
+  hosting_site_login_store()->set($cid, $cache, $cache['expire']);
+  hosting_site_login_store_prune('hosting:site:');
 }
 
 /**

@@ -181,7 +181,7 @@ function hosting_site_wildcard_load($arg) {
  * go to the site front page if the link has expired.
  */
 function _hosting_site_goto_link($node) {
-  $cache = cache_get("hosting:site:" . $node->nid . ":login_link");
+  $cache = hosting_site_login_store()->get("hosting:site:" . $node->nid . ":login_link");
   if (user_access('create login-reset task') && $cache && (REQUEST_TIME < $cache->data['expire'])) {
     $title = t("Log in to !url", array('!url' => hosting_site_canonical_url($node)));
   }
@@ -210,10 +210,10 @@ function theme_hosting_site_goto_link($variables) {
  */
 function hosting_site_goto($node) {
   $cid = "hosting:site:" . $node->nid . ":login_link";
-  $cache = cache_get($cid);
+  $cache = hosting_site_login_store()->get($cid);
   if (user_access('create login-reset task') && is_object($cache) && (REQUEST_TIME < $cache->data['expire'])) {
     $theurl = $cache->data['link'];
-    cache_clear_all($cid, 'cache');
+    hosting_site_login_store()->clear($cid);
     if (!empty($cache->data['password'])) {
       return _hosting_site_show_password($node, $cache->data);
     }
@@ -224,6 +224,36 @@ function hosting_site_goto($node) {
 
   drupal_goto($theurl);
   exit();
+}
+
+/**
+ * The store of the login links the site page offers.
+ *
+ * A link signs in as the site's admin, and a Grav site's entry holds its new
+ * admin password, so it is kept in the panel's own database table. The cache
+ * the panel is configured with can be a Valkey or Redis store that every site
+ * on the server reaches with the same password.
+ */
+function hosting_site_login_store() {
+  static $store;
+  if (!isset($store)) {
+    $store = new DrupalDatabaseCache('cache');
+  }
+  return $store;
+}
+
+/**
+ * Delete the expired login links kept under a prefix.
+ *
+ * Cron clears the configured cache, not this table, and a link nobody
+ * followed is never read again.
+ */
+function hosting_site_login_store_prune($prefix) {
+  db_delete('cache')
+    ->condition('cid', db_like($prefix) . '%', 'LIKE')
+    ->condition('expire', CACHE_PERMANENT, '<>')
+    ->condition('expire', REQUEST_TIME, '<')
+    ->execute();
 }
 
 /**
