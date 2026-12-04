@@ -235,6 +235,10 @@ function hosting_site_goto($node) {
 function _hosting_site_show_password($node, $data) {
   drupal_page_is_cacheable(FALSE);
   drupal_add_http_header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  // BOA's nginx keeps signed-in pages for a few seconds too, per session, and
+  // ignores Cache-Control: this header keeps the page out of that cache, so
+  // a reload does not show the password again.
+  drupal_add_http_header('X-Force-Nocache', 'YES');
   drupal_set_title(t('Admin password for @site', array('@site' => hosting_site_canonical_url($node))));
   $build = array();
   $build['intro'] = array(
