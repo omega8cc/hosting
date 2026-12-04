@@ -214,6 +214,9 @@ function hosting_site_goto($node) {
   if (user_access('create login-reset task') && is_object($cache) && (REQUEST_TIME < $cache->data['expire'])) {
     $theurl = $cache->data['link'];
     cache_clear_all($cid, 'cache');
+    if (!empty($cache->data['password'])) {
+      return _hosting_site_show_password($node, $cache->data);
+    }
   }
   else {
     $theurl = _hosting_site_url($node);
@@ -221,6 +224,29 @@ function hosting_site_goto($node) {
 
   drupal_goto($theurl);
   exit();
+}
+
+/**
+ * Show, once, the admin password a site's install or Reset login made.
+ *
+ * Grav sites get a password rather than a one-time link. The cache entry is
+ * already cleared, so this page is the only time the panel shows it.
+ */
+function _hosting_site_show_password($node, $data) {
+  drupal_page_is_cacheable(FALSE);
+  drupal_add_http_header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  drupal_set_title(t('Admin password for @site', array('@site' => hosting_site_canonical_url($node))));
+  $build = array();
+  $build['intro'] = array(
+    '#markup' => '<p>' . t('The new password of the account %user is below. The panel shows it only this once: keep it somewhere safe before you leave this page.', array('%user' => $data['username'] !== '' ? $data['username'] : 'admin')) . '</p>',
+  );
+  $build['password'] = array(
+    '#markup' => '<p><code>' . check_plain($data['password']) . '</code></p>',
+  );
+  $build['link'] = array(
+    '#markup' => '<p>' . l(t('Sign in at @url', array('@url' => $data['link'])), $data['link'], array('external' => TRUE)) . '</p>',
+  );
+  return $build;
 }
 
 /**
