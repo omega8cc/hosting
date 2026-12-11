@@ -182,7 +182,7 @@ function hosting_cron_hosting_site_count() {
 }
 
 /**
- * Is any site's cron due now?
+ * Is any site's cron due now, or within the next 30 seconds?
  *
  * hosting_cron_get_sites()'s rule, read without loading a node: an enabled
  * site whose stored interval is not off, that never ran or whose interval has
@@ -192,11 +192,14 @@ function hosting_cron_hosting_site_count() {
  * queue's semaphore and starts no runner when nothing is due.
  */
 function hosting_cron_site_due() {
+  // The runner reads the clock after its own start, seconds after this check:
+  // looking 30 seconds ahead keeps a site that comes due in that gap from
+  // waiting for the next dispatch.
   $args = array(
     ':site' => 'site',
     ':status' => HOSTING_SITE_ENABLED,
     ':off' => ADV_CRON_TURNED_OFF,
-    ':now' => time(),
+    ':now' => time() + 30,
   );
   $sql = "SELECT 1 FROM {node} n
     INNER JOIN {hosting_site} hs ON n.nid = hs.nid
