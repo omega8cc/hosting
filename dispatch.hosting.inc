@@ -83,6 +83,12 @@ function drush_hosting_dispatch() {
             // next dispatch starts at that dispatch.
             drush_log(dt("No task queued; not starting a runner."));
           }
+          elseif ($queue == 'cron' && !drush_get_option('force', FALSE) && function_exists('hosting_cron_site_due') && !hosting_cron_site_due()) {
+            // The same for the cron queue when no site's cron is due: the
+            // runner would find no site and end. Not stamped, so a site that
+            // comes due starts at the next dispatch.
+            drush_log(dt("No site's cron is due; not starting a runner."));
+          }
           elseif ($count <= 0) {
             drush_log(dt("Maximum number of tasks (@count) already running.", array('@count' => $info['running_items'])));
           }
