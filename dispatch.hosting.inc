@@ -76,7 +76,14 @@ function drush_hosting_dispatch() {
         }
         if (($now - $last) >= $info["calc_frequency"] || drush_get_option('force', FALSE)) {
           $count = $info['calc_items'] - $info['running_items'];
-          if ($count <= 0) {
+          if ($queue == 'tasks' && !drush_get_option('force', FALSE) && function_exists('hosting_task_count') && !hosting_task_count()) {
+            // Nothing queued, counted under the semaphore: a runner would
+            // bootstrap the panel a second time only to find no task, every
+            // minute on every panel. Not stamped, so a task queued before the
+            // next dispatch starts at that dispatch.
+            drush_log(dt("No task queued; not starting a runner."));
+          }
+          elseif ($count <= 0) {
             drush_log(dt("Maximum number of tasks (@count) already running.", array('@count' => $info['running_items'])));
           }
           elseif (!drush_get_option('force', FALSE) && !lock_may_be_available("hosting_queue_{$queue}_running")) {
