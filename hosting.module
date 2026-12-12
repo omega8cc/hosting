@@ -1269,7 +1269,11 @@ function hosting_node_delete_refusal($node) {
 }
 
 /**
- * The site's own folder on its platform, when it holds a settings.php.
+ * The site's own folder on its platform, when it holds the site.
+ *
+ * The marker is the file each backend finds a site by: settings.php for
+ * Drupal and Backdrop, system/defines.php for Grav, private/config.php for
+ * Textpattern.
  *
  * @param object $node
  *   A loaded site node.
@@ -1286,7 +1290,15 @@ function hosting_site_server_folder($node) {
     return FALSE;
   }
   $folder = rtrim($root, '/') . '/sites/' . $node->title;
-  return (is_file($folder . '/settings.php') && !is_link($folder)) ? $folder : FALSE;
+  if (is_link($folder)) {
+    return FALSE;
+  }
+  foreach (array('settings.php', 'system/defines.php', 'private/config.php') as $marker) {
+    if (is_file($folder . '/' . $marker)) {
+      return $folder;
+    }
+  }
+  return FALSE;
 }
 
 /**
