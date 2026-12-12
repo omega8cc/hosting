@@ -182,6 +182,45 @@ function hosting_cron_hosting_site_count() {
 }
 
 /**
+ * Is any site's cron due now, or within the next 30 seconds?
+ *
+ * hosting_cron_get_sites()'s rule, read without loading a node: an enabled
+ * site whose stored interval is not off, that never ran or whose interval has
+ * passed since its last run. A site with no stored interval never runs there,
+ * and the sites it skips (a foreign CMS platform, a name BOA's cron gate
+ * refuses) are left out here too. The dispatcher asks this under the cron
+ * queue's semaphore and starts no runner when nothing is due.
+ */
+function hosting_cron_site_due() {
+  // The runner reads the clock after its own start, seconds after this check:
+  // looking 30 seconds ahead keeps a site that comes due in that gap from
+  // waiting for the next dispatch.
+  $args = array(
+    ':site' => 'site',
+    ':status' => HOSTING_SITE_ENABLED,
+    ':off' => ADV_CRON_TURNED_OFF,
+    ':now' => time() + 30,
+  );
+  $sql = "SELECT 1 FROM {node} n
+    INNER JOIN {hosting_site} hs ON n.nid = hs.nid
+    INNER JOIN {hosting_cron} hac ON n.nid = hac.nid
+    WHERE n.type = :site AND hs.status = :status
+    AND hac.cron_interval <> :off
+    AND (hs.last_cron IS NULL OR hs.last_cron + hac.cron_interval < :now)";
+  $foreign_platforms = _hosting_cron_foreign_cms_platforms();
+  if (!empty($foreign_platforms)) {
+    $sql .= " AND hs.platform NOT IN (:platforms)";
+    $args[':platforms'] = $foreign_platforms;
+  }
+  $refused = _hosting_cron_web_refused_sites();
+  if (!empty($refused)) {
+    $sql .= " AND n.nid NOT IN (:refused)";
+    $args[':refused'] = array_keys($refused);
+  }
+  return (bool) db_query_range($sql, 0, 1, $args)->fetchField();
+}
+
+/**
  * Implements hook_permission().
  */
 function hosting_cron_permission() {
