@@ -1173,6 +1173,123 @@ function hosting_form_alter(&$form, &$form_state, $form_id) {
 }
 
 /**
+ * Implements hook_form_FORM_ID_alter() for node_delete_confirm.
+ *
+ * The node's own delete removes only the panel's record. A site still on the
+ * server keeps its files, database and web server configuration with nothing
+ * managing them, and a platform's record takes the records of every site on
+ * it along. Those go through their Delete task; the direct route stays for a
+ * record with nothing behind it on the server.
+ */
+function hosting_form_node_delete_confirm_alter(&$form, &$form_state) {
+  $node = isset($form['#node']) ? $form['#node'] : NULL;
+  if (!is_object($node) && isset($form['nid']['#value'])) {
+    $node = node_load($form['nid']['#value']);
+  }
+  $reason = is_object($node) ? hosting_node_delete_refusal($node) : FALSE;
+  if ($reason !== FALSE) {
+    hosting_node_delete_refuse_form($form, array($reason));
+  }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for node_multiple_delete_confirm.
+ */
+function hosting_form_node_multiple_delete_confirm_alter(&$form, &$form_state) {
+  $nids = (isset($form['nodes']) && is_array($form['nodes'])) ? array_filter(array_keys($form['nodes']), 'is_numeric') : array();
+  $reasons = array();
+  foreach ($nids ? node_load_multiple($nids) : array() as $node) {
+    $reason = hosting_node_delete_refusal($node);
+    if ($reason !== FALSE) {
+      $reasons[] = $reason;
+    }
+  }
+  if ($reasons) {
+    hosting_node_delete_refuse_form($form, $reasons);
+  }
+}
+
+/**
+ * Turn a node delete confirmation into a refusal naming its reasons.
+ */
+function hosting_node_delete_refuse_form(&$form, array $reasons) {
+  $form['hosting_node_delete_refused'] = array(
+    '#type' => 'value',
+    '#value' => $reasons,
+  );
+  $form['description'] = array(
+    '#markup' => '<p>' . implode('</p><p>', $reasons) . '</p>',
+  );
+  $form['actions']['submit']['#access'] = FALSE;
+  if (!isset($form['#validate']) || !is_array($form['#validate'])) {
+    $form['#validate'] = array();
+  }
+  array_unshift($form['#validate'], 'hosting_node_delete_refused_validate');
+}
+
+/**
+ * Validate handler: a refused node delete is never submitted.
+ */
+function hosting_node_delete_refused_validate($form, &$form_state) {
+  if (!empty($form['hosting_node_delete_refused']['#value'])) {
+    form_set_error('', implode(' ', $form['hosting_node_delete_refused']['#value']));
+  }
+}
+
+/**
+ * The reason a node may not go by the node's own delete, if any.
+ *
+ * @param object $node
+ *   A loaded node.
+ *
+ * @return string|false
+ *   The reason for the person deleting, or FALSE when the delete may go.
+ */
+function hosting_node_delete_refusal($node) {
+  if (empty($node->type)) {
+    return FALSE;
+  }
+  if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED')) {
+    if (isset($node->platform_status) && $node->platform_status == HOSTING_PLATFORM_DELETED) {
+      return FALSE;
+    }
+    return t('Platform %name cannot be removed here: this would delete only the panel records of the platform and of every site on it, and leave the code, the sites, their databases and their web server configuration on the server with nothing managing them. Use the Delete task on the platform page: it removes the platform from the server too, and is refused while sites remain on it.', array('%name' => $node->title));
+  }
+  if ($node->type == 'site' && defined('HOSTING_SITE_DELETED')) {
+    if (isset($node->site_status) && $node->site_status == HOSTING_SITE_DELETED) {
+      return FALSE;
+    }
+    $folder = hosting_site_server_folder($node);
+    if ($folder === FALSE) {
+      return FALSE;
+    }
+    return t('Site %name cannot be removed here: it still exists on the server (%folder), and this would delete only its panel record, leaving the site, its database and its web server configuration on the server with nothing managing them. Use the Delete task on the site page. This direct removal is for a record with no site behind it on the server.', array('%name' => $node->title, '%folder' => $folder));
+  }
+  return FALSE;
+}
+
+/**
+ * The site's own folder on its platform, when it holds a settings.php.
+ *
+ * @param object $node
+ *   A loaded site node.
+ *
+ * @return string|false
+ *   The folder, or FALSE when there is none.
+ */
+function hosting_site_server_folder($node) {
+  if (empty($node->platform) || empty($node->title) || strpos($node->title, '/') !== FALSE || strpos($node->title, '..') !== FALSE) {
+    return FALSE;
+  }
+  $root = db_query('SELECT publish_path FROM {hosting_platform} WHERE nid = :nid', array(':nid' => $node->platform))->fetchField();
+  if (!is_string($root) || $root === '') {
+    return FALSE;
+  }
+  $folder = rtrim($root, '/') . '/sites/' . $node->title;
+  return (is_file($folder . '/settings.php') && !is_link($folder)) ? $folder : FALSE;
+}
+
+/**
  * Submit handler for hosting node forms: Display helpful messages.
  */
 function hosting_form_submit_messages($form, $form_state) {
