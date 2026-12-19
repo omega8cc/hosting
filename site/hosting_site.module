@@ -694,6 +694,10 @@ function hosting_site_op_login_reset($node) {
  * Access callback for Site add by platform.
  */
 function hosting_site_add_by_platform_access($node) {
+  // A static copy is made by its own task, never by the form for a new site.
+  if ($node->type == 'platform' && function_exists('hosting_static_platform_is_static') && hosting_static_platform_is_static($node->nid)) {
+    return FALSE;
+  }
   return $node->type == 'platform' && $node->platform_status == HOSTING_PLATFORM_ENABLED && node_access('create', 'site');
 }
 

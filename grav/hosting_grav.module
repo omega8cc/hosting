@@ -1345,10 +1345,11 @@ function hosting_grav_task_confirm_form_validate($form, &$form_state) {
  *
  * A Grav site is created on the no-database server (a plain site, flat
  * files only) or on a database server (a site with a database: a KahunaCart
- * shop), and either is valid. What is never valid is a Drupal, Backdrop or
- * Textpattern site on the no-database server: its null service would
- * install the site with no database at all. The site form offers every db
- * server (hosting_get_servers('db')), so that choice is caught here.
+ * shop), and either is valid. A static copy of a site has no database
+ * either. What is never valid is a Drupal, Backdrop or Textpattern site on the
+ * no-database server: its null service would install the site with no database
+ * at all. The site form offers every db server (hosting_get_servers('db')), so
+ * that choice is caught here.
  *
  * Only form submissions reach hook_node_validate. Programmatic node_save()
  * -- the clone post-task handler, the import path -- is deliberately
@@ -1369,12 +1370,14 @@ function hosting_grav_node_validate($node, $form, &$form_state) {
     return;
   }
   $is_grav = isset($node->platform) && hosting_grav_platform_is_grav($node->platform);
+  $is_static = isset($node->platform) && function_exists('hosting_static_platform_is_static')
+    && hosting_static_platform_is_static($node->platform);
   $on_none = hosting_grav_db_server_is_none($node->db_server);
-  if (!$is_grav && $on_none) {
+  if (!$is_grav && !$is_static && $on_none) {
     // The symmetric half: the no-database server maps to a null service,
     // so a Drupal or Backdrop site attached to it would install with no
     // database at all.
-    form_set_error('db_server', t('The "@name" database server gives a site no MySQL database: only Grav sites may use it.', array('@name' => _hosting_grav_none_db_server_label())));
+    form_set_error('db_server', t('The "@name" database server gives a site no MySQL database: only Grav sites and static copies may use it.', array('@name' => _hosting_grav_none_db_server_label())));
   }
 }
 

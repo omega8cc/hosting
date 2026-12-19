@@ -1,0 +1,170 @@
+<?php
+/**
+ * @file
+ * Install, uninstall and requirements hooks for hosting_static.
+ *
+ * Enabling the module grants its task permissions to no role: an
+ * administrator does that per panel.
+ */
+
+/**
+ * Implements hook_schema().
+ */
+function hosting_static_schema() {
+  $schema['hosting_static_copy'] = array(
+    'description' => 'What the panel keeps of each static copy.',
+    'fields' => array(
+      'nid' => array(
+        'description' => 'The site node of the copy.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'source_nid' => array(
+        'description' => 'The site node the copy was made of. It stays as a deleted site once the copy has replaced it.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'source_title' => array(
+        'description' => 'The name of that site, the only one the copy can take.',
+        'type' => 'varchar',
+        'length' => 255,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'state' => array(
+        'description' => 'How the last run ended: "complete", or "incomplete:" and the bound it met.',
+        'type' => 'varchar',
+        'length' => 64,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'run_date' => array(
+        'description' => 'When the run that made the copy started.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'run_task' => array(
+        'description' => 'The task node of the last run.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'report' => array(
+        'description' => 'The marked lines of the last run as the task wrote them, one per row. Site text in them is escaped once.',
+        'type' => 'text',
+        'size' => 'big',
+        'not null' => FALSE,
+      ),
+      'refused' => array(
+        'description' => 'A comma list of the points the last Replace with static copy was refused for.',
+        'type' => 'text',
+        'size' => 'medium',
+        'not null' => FALSE,
+      ),
+      'source_mb' => array(
+        'description' => 'The size of the site\'s files when the copy was made, in MB.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'source_ssl_key' => array(
+        'description' => 'The name of the certificate the site used.',
+        'type' => 'varchar',
+        'length' => 255,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'promoted' => array(
+        'description' => 'When the copy took the name of its site; 0 before.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'backup' => array(
+        'description' => 'The file name of the last backup of the site, kept in the record folder of the copy.',
+        'type' => 'varchar',
+        'length' => 255,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'backup_mb' => array(
+        'description' => 'The size of that backup in MB, as the task printed it.',
+        'type' => 'varchar',
+        'length' => 32,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'certificate' => array(
+        'description' => 'After the replacement: "ok" or "open"; empty when the site had no encryption.',
+        'type' => 'varchar',
+        'length' => 16,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+    ),
+    'primary key' => array('nid'),
+    'indexes' => array(
+      'source_nid' => array('source_nid'),
+    ),
+  );
+  return $schema;
+}
+
+/**
+ * Implements hook_uninstall().
+ *
+ * Drop the platform markers this module stored in the {variable} table.
+ */
+function hosting_static_uninstall() {
+  // db_like() escapes the underscores in the prefix so LIKE matches literally.
+  db_delete('variable')
+    ->condition('name', db_like('hosting_static_platform_') . '%', 'LIKE')
+    ->execute();
+  cache_clear_all('variables', 'cache_bootstrap');
+}
+
+/**
+ * Implements hook_requirements().
+ *
+ * Best-effort probe: warn (never error) when provision's static engine is not
+ * found on the backend. Command line only (drush core-requirements): the web
+ * server runs as another user, with ~/.drush outside its open_basedir, so a
+ * probe from the status report would report a false miss.
+ */
+function hosting_static_requirements($phase) {
+  $requirements = array();
+  if ($phase != 'runtime' || !drupal_is_cli() || !function_exists('posix_getpwuid')) {
+    return $requirements;
+  }
+
+  $owner = @fileowner(DRUPAL_ROOT);
+  $info = ($owner === FALSE) ? FALSE : posix_getpwuid($owner);
+  if (empty($info['dir'])) {
+    return $requirements;
+  }
+
+  $expected = $info['dir'] . '/.drush/sys/provision/static';
+  if (is_readable($expected . '/provision_static.drush.inc')) {
+    $requirements['hosting_static_engine'] = array(
+      'title' => t('Static copies provision layer'),
+      'value' => t('Installed (@path)', array('@path' => $expected)),
+      'severity' => REQUIREMENT_OK,
+    );
+  }
+  else {
+    $requirements['hosting_static_engine'] = array(
+      'title' => t('Static copies provision layer'),
+      'value' => t('Not detected'),
+      'description' => t('The static engine of provision was not found under the backend Drush command path (expected at @path). Make static copy and Replace with static copy require it.', array('@path' => $expected)),
+      'severity' => REQUIREMENT_WARNING,
+    );
+  }
+
+  return $requirements;
+}
