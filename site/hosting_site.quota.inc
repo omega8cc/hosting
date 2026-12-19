@@ -24,6 +24,18 @@ function hosting_site_hosting_quota_resource() {
  */
 function hosting_site_hosting_quota_get_usage($client, $resource, $start = NULL, $end = NULL) {
   if (hosting_get_client($client) && $resource == 'sites') {
+    // A static copy counts in the disk space of its client and not as a site:
+    // it has no PHP, no database and no cron.
+    if (function_exists('hosting_static_platform_is_static')) {
+      $sites = 0;
+      $platforms = db_query("SELECT platform, COUNT(*) AS sites FROM {hosting_site} WHERE client = :client AND status <> :status GROUP BY platform", array(':client' => $client, ':status' => HOSTING_SITE_DELETED));
+      foreach ($platforms as $platform) {
+        if (!hosting_static_platform_is_static($platform->platform)) {
+          $sites += $platform->sites;
+        }
+      }
+      return $sites;
+    }
     return db_query("SELECT count(*) FROM {hosting_site} WHERE client = :client AND status <> :status", array(':client' => $client, ':status' => HOSTING_SITE_DELETED))->fetchField();
   }
 }

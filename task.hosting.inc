@@ -244,6 +244,11 @@ function drush_hosting_task_validate($id, $type = NULL) {
           $task->task_args['backup_mode'] = 'site_files_without_db_backup';
           drush_log(dt("No backup_mode in the task arguments - defaulting to the Grav files-only mode: site_files_without_db_backup"), 'queue');
         }
+        // A static copy has no database in any case.
+        elseif (function_exists('hosting_static_site_is_static') && hosting_static_site_is_static($task->ref)) {
+          $task->task_args['backup_mode'] = 'site_files_without_db_backup';
+          drush_log(dt("No backup_mode in the task arguments - defaulting to the files-only mode of a static copy: site_files_without_db_backup"), 'queue');
+        }
         else {
           $task->task_args['backup_mode'] = 'site_files_with_mysqldump';
           drush_log(dt("No backup_mode in the task arguments - defaulting to the restorable mode: site_files_with_mysqldump"), 'queue');

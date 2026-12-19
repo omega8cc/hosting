@@ -1,0 +1,1485 @@
+<?php
+/**
+ * @file
+ * Static copies of retiring sites for the Aegir frontend.
+ *
+ * Two tasks: Make static copy fetches a site's public pages into plain files
+ * at a temporary name, and Replace with static copy backs the site up,
+ * deletes it and gives the copy its name. The copies live on a platform of
+ * their own, which provision's static engine reports on its Verify as
+ * $data['context']['static_copies']; this module stores that marker per
+ * platform, as hosting_grav stores its own.
+ *
+ * A copy is a site on the no-database server of hosting_grav, which is why
+ * this module depends on it. What the panel knows of a copy beyond its node is
+ * one row in {hosting_static_copy}, written from the task log of its runs.
+ *
+ * PHP 5.6 floor: this file is loaded under the Drush-8 backend.
+ */
+
+require_once dirname(__FILE__) . '/hosting_static.report.inc';
+
+/**
+ * Variable-name prefix for the per-platform marker, keyed by platform nid.
+ */
+define('HOSTING_STATIC_PLATFORM_VAR', 'hosting_static_platform_');
+
+/**
+ * The install_method and the profile the provision static engine expects.
+ */
+define('HOSTING_STATIC_INSTALL_METHOD', 'static');
+
+/**
+ * Whether a platform holds static copies.
+ */
+function hosting_static_platform_is_static($platform_nid) {
+  return !empty($platform_nid) && (bool) variable_get(HOSTING_STATIC_PLATFORM_VAR . $platform_nid, 0);
+}
+
+/**
+ * Whether a site node is a static copy.
+ */
+function hosting_static_site_is_static($node) {
+  return is_object($node) && isset($node->type) && $node->type == 'site'
+    && isset($node->platform) && hosting_static_platform_is_static($node->platform);
+}
+
+/**
+ * The platform new static copies go to: the newest enabled one, or 0.
+ *
+ * Read without a node access tag, so the answer is the same for every account
+ * and on the command line.
+ */
+function hosting_static_platform_for_new() {
+  $nids = db_query("SELECT n.nid FROM {node} n INNER JOIN {hosting_platform} p ON p.vid = n.vid WHERE n.type = 'platform' AND p.status = :enabled ORDER BY n.nid DESC", array(':enabled' => HOSTING_PLATFORM_ENABLED))->fetchCol();
+  foreach ($nids as $nid) {
+    if (hosting_static_platform_is_static($nid)) {
+      return (int) $nid;
+    }
+  }
+  return 0;
+}
+
+/**
+ * The panel's row of one copy, or FALSE.
+ */
+function hosting_static_copy_load($nid) {
+  if (empty($nid)) {
+    return FALSE;
+  }
+  return db_query('SELECT * FROM {hosting_static_copy} WHERE nid = :nid', array(':nid' => $nid))->fetchObject();
+}
+
+/**
+ * The row of a site's static copy, or FALSE when it has none.
+ *
+ * Only a copy that is still there and has not taken a site's name counts.
+ */
+function hosting_static_copy_of($source_nid) {
+  if (empty($source_nid)) {
+    return FALSE;
+  }
+  return db_query_range("SELECT c.* FROM {hosting_static_copy} c INNER JOIN {node} n ON n.nid = c.nid INNER JOIN {hosting_site} s ON s.vid = n.vid WHERE c.source_nid = :nid AND c.promoted = 0 AND s.status <> :deleted ORDER BY c.nid DESC", 0, 1, array(':nid' => $source_nid, ':deleted' => HOSTING_SITE_DELETED))->fetchObject();
+}
+
+/**
+ * Write fields of a copy's row.
+ */
+function hosting_static_copy_save($nid, $fields) {
+  db_merge('hosting_static_copy')
+    ->key(array('nid' => (int) $nid))
+    ->fields($fields)
+    ->execute();
+}
+
+/**
+ * Drop the row of a copy that is gone.
+ */
+function hosting_static_copy_forget($nid) {
+  db_delete('hosting_static_copy')
+    ->condition('nid', $nid)
+    ->execute();
+}
+
+/**
+ * The stored report of a copy, read.
+ */
+function hosting_static_copy_report($row) {
+  $text = (is_object($row) && isset($row->report)) ? (string) $row->report : '';
+  return hosting_static_report_parse($text === '' ? array() : explode("\n", $text));
+}
+
+/**
+ * The points a replacement of a copy is known to fail on.
+ *
+ * Named by its last run or by the last refused Replace with static copy.
+ */
+function hosting_static_copy_failed($row) {
+  if (!is_object($row)) {
+    return array();
+  }
+  return array_values(array_unique(array_merge(
+    hosting_static_report_failed(hosting_static_copy_report($row)),
+    hosting_static_points(isset($row->refused) ? $row->refused : '')
+  )));
+}
+
+/**
+ * The log messages of one task revision, in order.
+ */
+function hosting_static_task_messages($vid) {
+  return db_query('SELECT message FROM {hosting_task_log} WHERE vid = :vid ORDER BY lid', array(':vid' => $vid))->fetchCol();
+}
+
+/**
+ * Whether a Delete of this node is guarded.
+ *
+ * Says what hosting_task_dangerous_task_is_allowed() says, without its
+ * message and log entry: an access callback asks on every page.
+ */
+function hosting_static_delete_is_guarded($nid) {
+  return in_array($nid, hosting_task_get_guarded_nodes())
+    && in_array('delete', hosting_task_get_dangerous_tasks());
+}
+
+/**
+ * Why a site cannot have a static copy, or ''.
+ *
+ * The button is absent for these; hosting_static_copy_blocks() holds the
+ * reasons the dialog explains.
+ */
+function hosting_static_source_why($node) {
+  if (hosting_static_site_is_static($node)) {
+    return t('This site is a static copy already.');
+  }
+  if (hosting_grav_platform_is_grav($node->platform)
+    || (function_exists('hosting_txp_platform_is_txp') && hosting_txp_platform_is_txp($node->platform))) {
+    return t('A static copy is made of a Drupal or a Backdrop site.');
+  }
+  if (!isset($node->site_status) || $node->site_status != HOSTING_SITE_ENABLED) {
+    return t('The site is not enabled.');
+  }
+  return '';
+}
+
+/**
+ * What in a site's own setup keeps a static copy from being made.
+ *
+ * @return array
+ *   The reasons, each a sentence; empty when there is none.
+ */
+function hosting_static_copy_blocks($node) {
+  $blocks = array();
+  $domain = hosting_site_get_domain($node->title);
+  $row = hosting_static_copy_of($node->nid);
+  if ($row && $row->source_title !== $domain) {
+    $blocks[] = hosting_static_renamed_why($row);
+  }
+  if (strpos($node->title, '/') !== FALSE) {
+    $blocks[] = t('This site answers at a subdirectory address; a static copy cannot take one.');
+  }
+  if (function_exists('hosting_alias_get_aliases')) {
+    foreach (hosting_alias_get_aliases($node) as $alias) {
+      if (strpos($alias, '/') !== FALSE) {
+        $blocks[] = t('This site answers at a subdirectory address too (@alias); a static copy does not carry one.', array('@alias' => $alias));
+        break;
+      }
+    }
+  }
+  if (function_exists('hosting_subdirs_carries_subdirs') && hosting_subdirs_carries_subdirs($domain)) {
+    $blocks[] = t('Other sites answer at subdirectory addresses of @domain; move them first.', array('@domain' => $domain));
+  }
+  return $blocks;
+}
+
+/**
+ * What to do about a copy made when its site had another name.
+ *
+ * The backend refuses such a copy in both tasks: it belongs to the old name.
+ */
+function hosting_static_renamed_why($row) {
+  return t('The site was named @name when its static copy was made. Delete that copy, then make a new one.', array('@name' => $row->source_title));
+}
+
+/**
+ * Whether an account may make a static copy of a site.
+ */
+function hosting_static_may_copy($node, $account) {
+  return is_object($account) && user_access('create static_copy task', $account)
+    && node_access('view', $node, $account);
+}
+
+/**
+ * The site and the copy a Replace with static copy works on.
+ *
+ * Found from the page of either. The task belongs to the site's page; once
+ * the site is deleted and the copy has not taken its name yet, a run that
+ * stopped in between goes on from the copy's page.
+ *
+ * @param object $node
+ *   The site node the task is on.
+ *
+ * @return array
+ *   - source: the site's node, or NULL when the site is gone.
+ *   - copy: the copy's node, or NULL.
+ *   - row: the copy's row, or FALSE.
+ *   - target: the name the copy takes.
+ *   - why: the reason the task cannot run, or ''.
+ */
+function hosting_static_pair($node) {
+  $pair = array('source' => NULL, 'copy' => NULL, 'row' => FALSE, 'target' => '', 'why' => '');
+
+  if (hosting_static_site_is_static($node)) {
+    $pair['copy'] = $node;
+    $pair['row'] = hosting_static_copy_load($node->nid);
+    if (!$pair['row']) {
+      $pair['why'] = t('The panel has no record of the site this copy was made of.');
+      return $pair;
+    }
+    if (!empty($pair['row']->promoted)) {
+      $pair['why'] = t('This copy has replaced its site already.');
+      return $pair;
+    }
+    $source = node_load($pair['row']->source_nid);
+    if (is_object($source) && (!isset($source->site_status) || $source->site_status != HOSTING_SITE_DELETED)) {
+      $pair['why'] = t('Start Replace with static copy from the page of @site.', array('@site' => $source->title));
+      return $pair;
+    }
+  }
+  else {
+    $pair['source'] = $node;
+    $pair['row'] = hosting_static_copy_of($node->nid);
+    if (!$pair['row']) {
+      $pair['why'] = t('This site has no static copy.');
+      return $pair;
+    }
+    if ($node->nid == hosting_get_hostmaster_site_nid()) {
+      $pair['why'] = t('The control panel cannot be replaced.');
+      return $pair;
+    }
+    if (!isset($node->site_status) || $node->site_status != HOSTING_SITE_ENABLED) {
+      $pair['why'] = t('The site is not enabled.');
+      return $pair;
+    }
+    $copy = node_load($pair['row']->nid);
+    $pair['copy'] = is_object($copy) ? $copy : NULL;
+    if (!hosting_static_site_is_static($pair['copy'])) {
+      $pair['why'] = t('The static copy of this site is not on a static copies platform.');
+      return $pair;
+    }
+    if (hosting_site_get_domain($node->title) !== $pair['row']->source_title) {
+      $pair['why'] = hosting_static_renamed_why($pair['row']);
+      return $pair;
+    }
+  }
+
+  $pair['target'] = $pair['row']->source_title;
+  if ($pair['target'] === '') {
+    $pair['why'] = t('The panel has no record of the site this copy was made of.');
+  }
+  elseif ($pair['row']->state !== 'complete') {
+    $pair['why'] = t('The last run of the static copy was not complete. Run Make static copy again until it is.');
+  }
+  elseif (!isset($pair['copy']->site_status) || $pair['copy']->site_status != HOSTING_SITE_ENABLED) {
+    $pair['why'] = t('The static copy is not enabled.');
+  }
+  elseif (!is_object($pair['source']) && !hosting_domain_allowed($pair['target'], array('nid' => $pair['copy']->nid))) {
+    $pair['why'] = t('Another site holds the name @name now.', array('@name' => $pair['target']));
+  }
+  return $pair;
+}
+
+/**
+ * Why an account may not replace a site with its copy, or ''.
+ *
+ * The task deletes a site, so its own permission is not enough: the account
+ * also needs the permission to delete sites, a site whose Delete is not
+ * guarded, and the right to change both nodes. Asked by the access callback,
+ * by the form's validation and before the task runs.
+ *
+ * 'update' counts beside 'delete' as in hosting_grav: with the client feature
+ * on, no site grant carries 'delete', and 'update' is what tells a site the
+ * account administers from another's.
+ */
+function hosting_static_replace_denied($pair, $account) {
+  if (!is_object($account)) {
+    return t('The account that asked for this task is not known.');
+  }
+  if (!user_access('create static_cutover task', $account)) {
+    return t('This account may not replace a site with its static copy.');
+  }
+  if (!user_access('create delete task', $account)) {
+    return t('This account may not delete sites, and Replace with static copy deletes one.');
+  }
+  foreach (array('source', 'copy') as $which) {
+    if (is_object($pair[$which]) && !node_access('delete', $pair[$which], $account) && !node_access('update', $pair[$which], $account)) {
+      return t('This account may not change @site.', array('@site' => $pair[$which]->title));
+    }
+  }
+  if (is_object($pair['source']) && hosting_static_delete_is_guarded($pair['source']->nid)) {
+    return t('@site is guarded against deletion, and Replace with static copy would delete it.', array('@site' => $pair['source']->title));
+  }
+  return '';
+}
+
+/**
+ * Why a static copy task has to wait for another one, or ''.
+ *
+ * A task with arguments is never folded into a waiting one of its kind, so a
+ * second request would run the whole task again.
+ */
+function hosting_static_waiting($nids) {
+  foreach (array_filter($nids) as $nid) {
+    foreach (array('static_copy', 'static_cutover') as $type) {
+      if (hosting_task_outstanding($nid, $type)) {
+        return t('A static copy task of this site is waiting or running. Look at its result first.');
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * Why a copy cannot have this temporary name, or ''.
+ *
+ * @param string $name
+ *   The cleaned name.
+ * @param object $node
+ *   The site the copy is made of.
+ * @param object|false $row
+ *   The row of the copy the site has already.
+ */
+function hosting_static_name_why($name, $node, $row) {
+  if ($row) {
+    $copy = node_load($row->nid);
+    $held = is_object($copy) ? hosting_site_get_domain($copy->title) : '';
+    return ($held !== '' && $name === $held) ? '' : t('This site has a static copy at @name. Delete that one first to use another name.', array('@name' => $held));
+  }
+  if (strpos($name, '/') !== FALSE || !_hosting_valid_fqdn($name)) {
+    return t('You have not specified a valid domain name.');
+  }
+  if ($name === hosting_site_get_domain($node->title)) {
+    return t('The copy needs a name of its own. The site keeps answering at @name.', array('@name' => $name));
+  }
+  if (!hosting_domain_allowed($name)) {
+    return t('The domain name you have specified is not unique or not allowed.');
+  }
+  return '';
+}
+
+/**
+ * Whether the typed name is the name of the site.
+ */
+function hosting_static_name_confirmed($typed, $target) {
+  return is_string($typed) && $target !== '' && strtolower(trim($typed)) === strtolower($target);
+}
+
+/**
+ * The tasks a static copy takes.
+ */
+function hosting_static_site_tasks() {
+  return array('verify', 'disable', 'enable', 'backup', 'backup-delete', 'delete', 'static_cutover');
+}
+
+/**
+ * Whether a task is one a static copy, or its platform, does not take.
+ *
+ * Asked by hosting_task_menu_access(), which every task's access callback
+ * begins with: a copy has no code and no database, and its backend refuses
+ * every other task.
+ */
+function hosting_static_task_is_refused($node, $task) {
+  if (hosting_static_site_is_static($node)) {
+    return !in_array($task, hosting_static_site_tasks(), TRUE);
+  }
+  if (is_object($node) && isset($node->type) && $node->type == 'platform' && hosting_static_platform_is_static($node->nid)) {
+    return !in_array($task, array('verify', 'lock', 'unlock', 'delete'), TRUE);
+  }
+  return FALSE;
+}
+
+/**
+ * Implements hook_permission().
+ *
+ * Granted to no role by this module. hosting_task_menu_access() asks for
+ * exactly these names.
+ */
+function hosting_static_permission() {
+  return array(
+    'create static_copy task' => array(
+      'title' => t('create static_copy task'),
+      'description' => t('Make a static copy of a site at a temporary name.'),
+    ),
+    'create static_cutover task' => array(
+      'title' => t('create static_cutover task'),
+      'description' => t('Delete a site and put its static copy in its place. Works only together with the permission to create delete tasks.'),
+    ),
+  );
+}
+
+/**
+ * Implements hook_module_implements_alter().
+ *
+ * Put this module's hook_modules_installed() last, after the one by which
+ * Drupal's user module gives every permission of a new module to the
+ * administrator role.
+ */
+function hosting_static_module_implements_alter(&$implementations, $hook) {
+  if ($hook == 'modules_installed' && isset($implementations['hosting_static'])) {
+    $group = $implementations['hosting_static'];
+    unset($implementations['hosting_static']);
+    $implementations['hosting_static'] = $group;
+  }
+}
+
+/**
+ * Implements hook_modules_installed().
+ *
+ * The permissions of both tasks start with no role at all; an administrator
+ * grants them per panel. Only at the install of this module, so a grant made
+ * since stays when the feature is switched off and on.
+ */
+function hosting_static_modules_installed($modules) {
+  if (in_array('hosting_static', $modules)) {
+    foreach (array_keys(user_roles()) as $rid) {
+      user_role_revoke_permissions($rid, array_keys(hosting_static_permission()));
+    }
+  }
+}
+
+/**
+ * Implements hook_hosting_tasks().
+ *
+ * The 'parameters' key names what each dialog takes, so a caller other than
+ * the dialog can offer it.
+ */
+function hosting_static_hosting_tasks() {
+  $tasks = array();
+
+  $tasks['site']['static_copy'] = array(
+    'title' => t('Make static copy'),
+    'description' => t('Copy the public pages of this site into plain files, at a temporary name. The site itself is not changed and keeps answering. Run the task again to bring the copy up to date.'),
+    'command' => 'provision-static-copy',
+    'access callback' => 'hosting_static_copy_task_access',
+    // A dialog, always: its form token is the CSRF check, which the custom
+    // access callback replaces on the confirm path.
+    'dialog' => TRUE,
+    'parameters' => array('new_uri', 'static_fresh'),
+  );
+
+  $tasks['site']['static_cutover'] = array(
+    'title' => t('Replace with static copy'),
+    'description' => t('Put the static copy in the place of the site it was made of. The site is backed up and deleted, and the copy takes its name. This cannot be undone from the panel.'),
+    'command' => 'provision-static-cutover',
+    'access callback' => 'hosting_static_cutover_task_access',
+    'dialog' => TRUE,
+    'parameters' => array('confirm', 'accept'),
+  );
+
+  // The last step of the replacement, queued by its backend only.
+  $tasks['site']['static_rename'] = array(
+    'title' => t('Rename static copy'),
+    'description' => t('Give a static copy the name of the site it replaces. Part of Replace with static copy.'),
+    'command' => 'provision-static-rename',
+    'access callback' => 'hosting_static_rename_task_access',
+    'hidden' => TRUE,
+    'dialog' => TRUE,
+    'parameters' => array('new_uri'),
+  );
+
+  return $tasks;
+}
+
+/**
+ * Implements hook_hosting_task_dangerous_tasks().
+ */
+function hosting_static_hosting_task_dangerous_tasks() {
+  return array('static_cutover');
+}
+
+/**
+ * Access callback for the static_copy task.
+ */
+function hosting_static_copy_task_access($node, $task) {
+  if (!hosting_task_menu_access($node, $task)) {
+    return FALSE;
+  }
+  if (!hosting_static_may_copy($node, $GLOBALS['user']) || hosting_static_source_why($node) !== '') {
+    return FALSE;
+  }
+  return hosting_static_copy_of($node->nid) || hosting_static_platform_for_new();
+}
+
+/**
+ * Access callback for the static_cutover task.
+ */
+function hosting_static_cutover_task_access($node, $task) {
+  if (!hosting_task_menu_access($node, $task)) {
+    return FALSE;
+  }
+  $pair = hosting_static_pair($node);
+  return $pair['why'] === '' && hosting_static_replace_denied($pair, $GLOBALS['user']) === '';
+}
+
+/**
+ * Access callback for the static_rename task: nobody starts it by hand.
+ */
+function hosting_static_rename_task_access($node, $task) {
+  return FALSE;
+}
+
+/**
+ * A list for a dialog; the panel's theme resets list styles.
+ */
+function hosting_static_dialog_list($items) {
+  $item = '<li style="list-style: disc outside; margin: 0 0 0.3em 0;">';
+  return '<ul style="margin: 0.3em 0 0 2em; padding: 0;">' . $item . implode('</li>' . $item, $items) . '</li></ul>';
+}
+
+/**
+ * Report lines for display: as stored, escaped once, with no tag let through.
+ */
+function hosting_static_show_lines($lines) {
+  $shown = array();
+  foreach ($lines as $line) {
+    $shown[] = filter_xss($line, array());
+  }
+  return $shown ? hosting_static_dialog_list($shown) : '';
+}
+
+/**
+ * The state of a copy in words, as plain text.
+ */
+function hosting_static_state_label($row) {
+  if (!is_object($row) || $row->state === '') {
+    return t('no result yet');
+  }
+  if (strpos($row->state, 'incomplete') === 0) {
+    $bounds = array(
+      'items' => t('incomplete, the limit of addresses was met'),
+      'time' => t('incomplete, the time limit was met'),
+      'bytes' => t('incomplete, the size limit was met'),
+      'depth' => t('incomplete, the depth limit was met'),
+      'folders' => t('incomplete, the limit of folders was met'),
+    );
+    $bound = substr($row->state, strlen('incomplete:'));
+    return isset($bounds[$bound]) ? $bounds[$bound] : t('incomplete');
+  }
+  return hosting_static_copy_failed($row) ? t('complete, check failed') : t('complete');
+}
+
+/**
+ * The size of a copy in words, as plain text.
+ */
+function hosting_static_size_label($report) {
+  if ($report['pages'] === '') {
+    return t('an unknown number of pages');
+  }
+  return t('@pages pages and files, @mb MB', array('@pages' => $report['pages'], '@mb' => $report['mb']));
+}
+
+/**
+ * The words for a point of the check in the replacement's dialog.
+ */
+function hosting_static_point_label($point) {
+  $labels = array(
+    'p2' => t('Links in the copy that lead to no stored page'),
+    'p3' => t('Pages that answer differently in the copy and on the site'),
+    'p4' => t('Files in the copy that do not belong there'),
+    'stale' => t('Content of the site that changed after the copy was made'),
+  );
+  if (isset($labels[$point])) {
+    return $labels[$point];
+  }
+  return t('The front page at @alias, which differs from the one at the main name or was not compared', array('@alias' => substr($point, strlen('alias:'))));
+}
+
+/**
+ * Whether another site of this panel names the same database.
+ *
+ * Provision asks the same of the whole server when the task runs.
+ */
+function hosting_static_database_stays($node) {
+  if (empty($node->db_name)) {
+    return FALSE;
+  }
+  return (bool) db_query("SELECT COUNT(*) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.db_name = :name AND s.db_server = :server AND s.nid <> :nid AND s.status <> :deleted", array(
+    ':name' => $node->db_name,
+    ':server' => $node->db_server,
+    ':nid' => $node->nid,
+    ':deleted' => HOSTING_SITE_DELETED,
+  ))->fetchField();
+}
+
+/**
+ * Implements the static_copy task confirmation form.
+ */
+function hosting_task_static_copy_form($node) {
+  $form = array('#node' => $node);
+
+  $blocks = hosting_static_copy_blocks($node);
+  if ($blocks) {
+    $form['blocked'] = array(
+      '#type' => 'item',
+      '#title' => t('Not possible for this site'),
+      '#markup' => hosting_static_dialog_list($blocks),
+      '#weight' => -10,
+    );
+  }
+
+  $row = hosting_static_copy_of($node->nid);
+  $copy = $row ? node_load($row->nid) : FALSE;
+  if (is_object($copy)) {
+    $form['new_uri'] = array(
+      '#type' => 'value',
+      '#value' => hosting_site_get_domain($copy->title),
+    );
+    $form['copy'] = array(
+      '#type' => 'item',
+      '#title' => t('Static copy'),
+      '#markup' => t('This run brings the copy at @name up to date. It was made on @date: @state.', array(
+        '@name' => $copy->title,
+        '@date' => format_date($row->run_date),
+        '@state' => hosting_static_state_label($row),
+      )),
+      '#weight' => -5,
+    );
+    if ($row->state !== 'complete') {
+      $form['static_fresh'] = array(
+        '#type' => 'checkbox',
+        '#title' => t('Start over'),
+        '#description' => t('Leave this off to go on where the last run stopped.'),
+        '#default_value' => 0,
+        '#weight' => -4,
+      );
+    }
+  }
+  else {
+    $form['new_uri'] = array(
+      '#type' => 'textfield',
+      '#title' => t('Temporary name'),
+      '#description' => t('The copy answers at this domain name until it replaces the site. The name must lead to this server. Search engines are told to leave it alone.'),
+      '#required' => TRUE,
+      '#weight' => -5,
+    );
+  }
+
+  $form['happens'] = array(
+    '#type' => 'item',
+    '#title' => t('What happens'),
+    '#markup' => t('The task fetches every public page and file of this site, as a visitor without a login sees them, and stores them as plain files. It changes nothing in the site. The host limits how long a run may take and how much it may store. A run that meets a limit ends as incomplete, and the next one goes on from there. The copy counts in the disk space of the account. A link written with the full address of the site leads from the copy back to the live site until the copy has replaced it.'),
+  );
+  $form['stops'] = array(
+    '#type' => 'item',
+    '#title' => t('What does not work in a static copy'),
+    '#markup' => hosting_static_dialog_list(array(
+      t('Search. The search page says that the site is an archive.'),
+      t('Forms: login, registration, comments, contact, webforms. Whatever a visitor sends is answered by the same archive page.'),
+      t('Filters and sorting in listings. The copy holds the unfiltered page.'),
+      t('Everything a script loads later: "load more" buttons, endless scrolling, AJAX pagers. A pager with plain links works.'),
+      t('Pages and files behind a login. They are not in the copy.'),
+      t('A language chosen by the browser or the session. Languages with a path of their own work.'),
+      t('Different content at another domain name of the site. The copy holds the pages of the main name.'),
+      t('Redirects kept by a redirect module.'),
+      t('Feeds and the sitemap stay as they were on the day of the copy.'),
+      t('Cron, mail and scheduled publishing end with the site.'),
+    )),
+  );
+  $form['before'] = array(
+    '#type' => 'item',
+    '#title' => t('Do this in the site first'),
+    '#markup' => hosting_static_dialog_list(array(
+      t('Post a note that the site is an archive, with the date.'),
+      t('Close the comments.'),
+      t('Take the search box, the login block and exposed filters off the pages.'),
+      t('Switch AJAX pagers to plain ones.'),
+    )),
+  );
+
+  return $form;
+}
+
+/**
+ * Validation for the static_copy task confirmation form.
+ *
+ * Leaves only the task's own parameters among the values: the dialog's text
+ * items are form elements too, and would be stored as arguments.
+ */
+function hosting_task_static_copy_form_validate($form, &$form_state) {
+  $node = node_load($form['parameters']['#node']->nid);
+  $params = $form_state['values']['parameters'];
+  // Not hosting_site_get_domain(), which turns a subdirectory address into
+  // another name: such a name is refused, not converted.
+  $name = hosting_site_clean_domain(isset($params['new_uri']) ? $params['new_uri'] : '');
+
+  $why = hosting_static_source_why($node);
+  if ($why === '') {
+    $blocks = hosting_static_copy_blocks($node);
+    $why = $blocks ? reset($blocks) : '';
+  }
+  if ($why === '') {
+    $row = hosting_static_copy_of($node->nid);
+    $why = hosting_static_waiting(array($node->nid, $row ? $row->nid : 0));
+    if ($why === '') {
+      $why = hosting_static_name_why($name, $node, $row);
+    }
+  }
+  if ($why !== '') {
+    form_set_error('parameters][new_uri', $why);
+    return;
+  }
+
+  $keep = array('new_uri' => $name);
+  if (!empty($params['static_fresh'])) {
+    $keep['static_fresh'] = 1;
+  }
+  $form_state['values']['parameters'] = $keep;
+}
+
+/**
+ * Implements the static_cutover task confirmation form.
+ */
+function hosting_task_static_cutover_form($node) {
+  $form = array('#node' => $node);
+  $pair = hosting_static_pair($node);
+  if ($pair['why'] !== '') {
+    $form['blocked'] = array(
+      '#type' => 'item',
+      '#title' => t('Not possible now'),
+      '#markup' => $pair['why'],
+    );
+    return $form;
+  }
+  $row = $pair['row'];
+  $report = hosting_static_copy_report($row);
+
+  $form['copy'] = array(
+    '#type' => 'item',
+    '#title' => t('Static copy'),
+    '#markup' => t('@name, made on @date: @state. It holds @size.', array(
+      '@name' => $pair['copy']->title,
+      '@date' => format_date($row->run_date),
+      '@state' => hosting_static_state_label($row),
+      '@size' => hosting_static_size_label($report),
+    )),
+    '#weight' => -10,
+  );
+  $lines = hosting_static_show_lines($report['summary']);
+  if ($lines !== '') {
+    $form['report'] = array(
+      '#type' => 'item',
+      '#title' => t('Report of the last run'),
+      '#markup' => $lines,
+      '#weight' => -9,
+    );
+  }
+
+  if (is_object($pair['source'])) {
+    $backup = $row->source_mb
+      ? t('A last backup of @site is taken: its files, about @mb MB when the copy was made, and a dump of its database.', array('@site' => $pair['target'], '@mb' => $row->source_mb))
+      : t('A last backup of @site is taken: its files and a dump of its database.', array('@site' => $pair['target']));
+    $form['happens'] = array(
+      '#type' => 'item',
+      '#title' => t('What happens'),
+      '#markup' => hosting_static_dialog_list(array(
+        t('The copy is checked again, and nothing is deleted when the check fails.'),
+        $backup . ' ' . t('It stays with the copy until the copy is deleted, and counts in the disk space of the account.'),
+        hosting_static_database_stays($pair['source'])
+          ? t('The site is deleted. Its database @db stays, because another site uses it too.', array('@db' => $pair['source']->db_name))
+          : t('The site is deleted, and its database with it.'),
+        t('The copy takes the name of the site, its other domain names, its redirection, its encryption and its password protection.'),
+      )),
+    );
+    $form['gap'] = array(
+      '#type' => 'item',
+      '#title' => t('How long the site is away'),
+      '#markup' => t('About a minute, a quarter of it with no site at all, plus about 11 seconds for each GB of the database, plus any wait in the task queue.'),
+    );
+    $form['undo'] = array(
+      '#type' => 'item',
+      '#title' => t('This cannot be undone from the panel'),
+      '#markup' => t('Only the host can bring the site back, by hand, from the last backup and the codebase of the site. On a hosted system a codebase without sites can be removed after 60 days; it has to be built again after that.'),
+    );
+    $points = array();
+    foreach (hosting_static_copy_failed($row) as $point) {
+      $points[$point] = hosting_static_point_label($point);
+    }
+    if ($points) {
+      $form['accept'] = array(
+        '#type' => 'checkboxes',
+        '#title' => t('Replace the site although the check failed on'),
+        '#description' => t('Tick only what you accept. It is better to make the static copy again first. The task stops before it deletes anything when a point you did not tick fails.'),
+        '#options' => $points,
+        '#weight' => 8,
+      );
+    }
+  }
+  else {
+    $happens = t('The site @site is deleted already. The copy takes its name now, and nothing else is deleted.', array('@site' => $pair['target']));
+    if ((string) $row->backup === '') {
+      // No replacement is known to have written down what the copy carries.
+      $happens .= ' ' . t('If the site was deleted by its own Delete task, its other domain names, its redirection and its encryption may be missing: check them on the static site afterwards.');
+    }
+    $form['happens'] = array(
+      '#type' => 'item',
+      '#title' => t('What happens'),
+      '#markup' => $happens,
+    );
+  }
+
+  $form['confirm'] = array(
+    '#type' => 'textfield',
+    '#title' => t('Type the name of the site to confirm'),
+    '#description' => t('The name is @name.', array('@name' => $pair['target'])),
+    '#required' => TRUE,
+    '#weight' => 9,
+  );
+
+  return $form;
+}
+
+/**
+ * Validation for the static_cutover task confirmation form.
+ *
+ * The pre-task hook asks all of it again when the task runs, for the account
+ * the task belongs to, and only then tells the backend that it was asked.
+ */
+function hosting_task_static_cutover_form_validate($form, &$form_state) {
+  $params = $form_state['values']['parameters'];
+  $pair = hosting_static_pair(node_load($form['parameters']['#node']->nid));
+
+  $why = $pair['why'];
+  if ($why === '') {
+    $why = hosting_static_replace_denied($pair, $GLOBALS['user']);
+  }
+  if ($why === '') {
+    $why = hosting_static_waiting(array(is_object($pair['source']) ? $pair['source']->nid : 0, $pair['copy']->nid));
+  }
+  if ($why === '' && !hosting_static_name_confirmed(isset($params['confirm']) ? $params['confirm'] : '', $pair['target'])) {
+    $why = t('The name you typed is not @name.', array('@name' => $pair['target']));
+  }
+  if ($why !== '') {
+    form_set_error('parameters][confirm', $why);
+    return;
+  }
+
+  $form_state['values']['parameters'] = array(
+    'confirm' => $pair['target'],
+    'accept' => implode(',', hosting_static_points(isset($params['accept']) ? $params['accept'] : '')),
+  );
+}
+
+/**
+ * Implements hook_post_hosting_TASK_TYPE_task().
+ *
+ * Platform: store or clear the marker the static engine reports. Site: once
+ * a copy has replaced its site, record whether its certificate is in place.
+ */
+function hosting_static_post_hosting_verify_task($task, $data) {
+  if (!isset($task->ref)) {
+    return;
+  }
+  if ($task->ref->type == 'platform') {
+    $name = HOSTING_STATIC_PLATFORM_VAR . $task->ref->nid;
+    $is_static = !empty($data['context']['static_copies']);
+    // Written on a change only: a write clears the variable cache.
+    if ($is_static && !variable_get($name, 0)) {
+      variable_set($name, 1);
+    }
+    elseif (!$is_static && variable_get($name, NULL) !== NULL) {
+      variable_del($name);
+    }
+    return;
+  }
+  if (hosting_static_site_is_static($task->ref)) {
+    $row = hosting_static_copy_load($task->ref->nid);
+    if ($row && !empty($row->promoted)) {
+      $state = hosting_static_certificate_read($task->ref);
+      if ($state !== $row->certificate) {
+        hosting_static_copy_save($row->nid, array('certificate' => $state));
+      }
+    }
+  }
+}
+
+/**
+ * The state of the certificate of a replaced site.
+ *
+ * Runs in the task runner, as the account's system user: the web server
+ * cannot read the key folders.
+ *
+ * @return string
+ *   "ok", "open", or '' for a site without encryption.
+ */
+function hosting_static_certificate_read($node) {
+  if (empty($node->ssl_enabled) || !function_exists('hosting_ssl_get_key')) {
+    return '';
+  }
+  $key = hosting_ssl_get_key($node->ssl_key);
+  if (!is_string($key) || $key === '' || !function_exists('drush_server_home') || !function_exists('openssl_x509_parse')) {
+    return 'open';
+  }
+  $file = drush_server_home() . '/config/ssl.d/' . basename($key) . '/openssl.crt';
+  $info = is_readable($file) ? openssl_x509_parse((string) file_get_contents($file)) : FALSE;
+  return hosting_static_certificate_state($info, hosting_site_get_domain($node->title), time());
+}
+
+/**
+ * The node fields of a site's basic authentication.
+ */
+function hosting_static_auth_fields() {
+  return array('http_basic_auth_username', 'http_basic_auth_password', 'http_basic_auth_message', 'http_basic_auth_whitelist');
+}
+
+/**
+ * Give a copy the basic authentication of its site.
+ *
+ * Every field is set, an absent one to '': the table behind them takes no
+ * NULL. A site without a user name leaves the copy as it is, so a password
+ * put on the copy alone stays while the copy has its temporary name.
+ *
+ * @return bool
+ *   TRUE when the copy changed.
+ */
+function hosting_static_carry_auth($source, $copy) {
+  if (!is_object($source) || empty($source->http_basic_auth_username)) {
+    return FALSE;
+  }
+  $changed = FALSE;
+  foreach (hosting_static_auth_fields() as $field) {
+    $value = isset($source->$field) ? (string) $source->$field : '';
+    if (!isset($copy->$field) || (string) $copy->$field !== $value) {
+      $changed = TRUE;
+    }
+    $copy->$field = $value;
+  }
+  return $changed;
+}
+
+/**
+ * Implements hook_post_hosting_TASK_TYPE_task().
+ *
+ * Registers the copy of a first run as a site, and keeps the run's report.
+ */
+function hosting_static_post_hosting_static_copy_task($task, $data) {
+  if (!isset($task->ref) || $task->ref->type != 'site') {
+    return;
+  }
+  $source = $task->ref;
+  $name = '';
+  if (!empty($data['context']['static_copy_name']) && is_string($data['context']['static_copy_name'])) {
+    $name = hosting_site_clean_domain($data['context']['static_copy_name']);
+  }
+  elseif (!empty($task->task_args['new_uri'])) {
+    $name = hosting_site_clean_domain($task->task_args['new_uri']);
+  }
+  if ($name === '') {
+    drush_log(dt('The backend named no copy; the panel registers none.'), 'warning');
+    return;
+  }
+
+  $nid = (int) hosting_get_site_by_url($name, FALSE);
+  if (!$nid) {
+    $nid = hosting_static_create_copy_node($task, $name);
+  }
+  else {
+    $copy = node_load($nid, NULL, TRUE);
+    if (!hosting_static_site_is_static($copy)) {
+      drush_log(dt('@name belongs to a site of this panel that is not a static copy; the panel keeps no record of this run.', array('@name' => $name)), 'warning');
+      return;
+    }
+    // A password the site got since the first run closes the copy too; the
+    // Verify this save queues puts it into the copy's vhost.
+    if (hosting_static_carry_auth($source, $copy)) {
+      node_save($copy);
+    }
+  }
+
+  $lines = hosting_static_report_lines(hosting_static_task_messages($task->vid));
+  $report = hosting_static_report_parse($lines);
+  $state = $report['end'];
+  if (isset($data['context']['static_copy_end']) && is_string($data['context']['static_copy_end'])
+    && preg_match('/^(?:complete|incomplete(?::[a-z0-9-]+)?)$/D', $data['context']['static_copy_end'])) {
+    $state = $data['context']['static_copy_end'];
+  }
+  $old = hosting_static_copy_load($nid);
+  $started = !empty($task->executed) ? (int) $task->executed : REQUEST_TIME;
+  hosting_static_copy_save($nid, array(
+    'source_nid' => $source->nid,
+    'source_title' => hosting_site_get_domain($source->title),
+    'state' => substr($state, 0, 64),
+    // A run that went on from an earlier one holds pages of that day too.
+    'run_date' => ($report['continued'] && $old && $old->run_date) ? (int) $old->run_date : $started,
+    'run_task' => $task->nid,
+    'report' => implode("\n", $lines),
+    'refused' => '',
+    'source_mb' => hosting_static_source_mb($source, $old),
+  ));
+}
+
+/**
+ * The size of a site's files in MB, as its last backup will take them.
+ */
+function hosting_static_source_mb($source, $old) {
+  $folder = hosting_site_server_folder($source);
+  $bytes = ($folder && function_exists('provision_site_bytes')) ? provision_site_bytes($folder, TRUE) : FALSE;
+  if ($bytes === FALSE) {
+    return $old ? (int) $old->source_mb : 0;
+  }
+  return (int) ceil($bytes / 1048576);
+}
+
+/**
+ * Register a new copy as a site of the panel.
+ *
+ * Its states are set here and not left to defaults: no encryption, no cron,
+ * no names but its own. import = 1 queues an Import, which enables the node
+ * once the backend reports the site.
+ *
+ * @return int
+ *   The node id.
+ */
+function hosting_static_create_copy_node($task, $name) {
+  $source = $task->ref;
+  $copy = new stdClass();
+  foreach (array('type', 'status', 'uid', 'comment', 'promote', 'moderate', 'sticky', 'name', 'format', 'client') as $field) {
+    if (isset($source->$field)) {
+      $copy->$field = $source->$field;
+    }
+  }
+  $copy->title = hosting_site_clean_domain($name);
+  $copy->hosting_name = $name;
+  $copy->site_language = 'en';
+  // Both found by the pre-task hook, which gave the backend the same.
+  $copy->platform = $task->static_platform_nid;
+  $copy->db_server = $task->static_db_server_nid;
+  $copy->import = 1;
+  $copy->verified = 0;
+  $copy->aliases = array();
+  $copy->redirection = FALSE;
+  $profile = hosting_package_instance_load(array(
+    'i.rid' => $copy->platform,
+    'p.short_name' => HOSTING_STATIC_INSTALL_METHOD,
+    'platform_own' => TRUE,
+  ));
+  if ($profile) {
+    $copy->profile = $profile->package_id;
+  }
+  if (defined('HOSTING_SSL_DISABLED')) {
+    $copy->ssl_enabled = HOSTING_SSL_DISABLED;
+    $copy->ssl_key = 0;
+  }
+  if (defined('ADV_CRON_TURNED_OFF')) {
+    $copy->cron_interval = ADV_CRON_TURNED_OFF;
+  }
+  hosting_static_carry_auth($source, $copy);
+  node_save($copy);
+  return (int) $copy->nid;
+}
+
+/**
+ * Implements hook_post_hosting_TASK_TYPE_task().
+ *
+ * The copy has the name of its site now, so its node follows: the name, then
+ * what the site had at that name, then the one Verify that renders it.
+ */
+function hosting_static_post_hosting_static_rename_task($task, $data) {
+  if (!isset($task->ref) || $task->ref->type != 'site' || empty($task->task_args['new_uri'])) {
+    return;
+  }
+  $site = node_load($task->ref->nid, NULL, TRUE);
+  $row = hosting_static_copy_load($site->nid);
+  $carry = isset($data['context']) && is_array($data['context']) ? $data['context'] : array();
+
+  $site->title = hosting_site_clean_domain($task->task_args['new_uri']);
+  // The backend has renamed the copy already: a live holder of the name is
+  // reported, and the record still takes the new title.
+  hosting_context_register($site->nid, hosting_site_get_domain($site->title), TRUE);
+
+  $site->aliases = hosting_static_carried_aliases($site, isset($carry['static_carry_aliases']) ? $carry['static_carry_aliases'] : '');
+  $site->redirection = !empty($carry['static_carry_redirection']) && is_string($carry['static_carry_redirection'])
+    ? hosting_site_clean_domain($carry['static_carry_redirection']) : FALSE;
+
+  if (defined('HOSTING_SSL_CUSTOM_KEY') && function_exists('hosting_ssl_filter_key')) {
+    $site->ssl_enabled = isset($carry['static_carry_ssl_enabled']) ? (int) $carry['static_carry_ssl_enabled'] : 0;
+    $site->ssl_key = 0;
+    if ($site->ssl_enabled) {
+      // By name and not by number: the Delete dropped the row of the site's
+      // key and left its folder, with the certificate, in place.
+      $site->ssl_key = HOSTING_SSL_CUSTOM_KEY;
+      $site->ssl_key_new = hosting_ssl_filter_key(($row && $row->source_ssl_key !== '') ? $row->source_ssl_key : $site->title);
+    }
+  }
+
+  // The deleted site's node stays, with the fields the site had. It decides
+  // both ways: a password the copy alone had was for its temporary name.
+  $source = $row ? node_load($row->source_nid, NULL, TRUE) : FALSE;
+  if (is_object($source) && empty($source->http_basic_auth_username)) {
+    foreach (hosting_static_auth_fields() as $field) {
+      $site->$field = '';
+    }
+  }
+  else {
+    hosting_static_carry_auth($source, $site);
+  }
+
+  $site->verified = REQUEST_TIME;
+  $site->no_verify = TRUE;
+  node_save($site);
+  $task->ref = $site;
+  hosting_static_copy_save($site->nid, array('promoted' => REQUEST_TIME));
+
+  hosting_add_task($site->nid, 'verify');
+}
+
+/**
+ * The carried aliases a copy can have: a name another site holds by now is
+ * left out, and named.
+ *
+ * @param object $site
+ *   The copy, under its new name.
+ * @param string $list
+ *   The backend's comma list.
+ *
+ * @return array
+ *   The aliases.
+ */
+function hosting_static_carried_aliases($site, $list) {
+  $aliases = array();
+  foreach (explode(',', is_string($list) ? $list : '') as $alias) {
+    $alias = hosting_site_clean_domain($alias);
+    if ($alias === '' || $alias === hosting_site_clean_domain($site->title)) {
+      continue;
+    }
+    if (!hosting_domain_allowed($alias, array('nid' => $site->nid))) {
+      drush_log(dt('The alias @alias is held by another site now; the static site does not take it.', array('@alias' => $alias)), 'warning');
+      continue;
+    }
+    $aliases[$alias] = $alias;
+  }
+  return array_values($aliases);
+}
+
+/**
+ * Keep what a Replace with static copy said of the backup and the check.
+ *
+ * Called on both exits of the task: a run that stopped after the Delete has
+ * its backup too.
+ */
+function hosting_static_record_cutover($task, $failed) {
+  if (empty($task->static_copy_nid)) {
+    return;
+  }
+  $messages = hosting_static_task_messages($task->vid);
+  $accepted = '';
+  if ($failed) {
+    // The backend names one kind of refusal at a time, so the points this
+    // run accepted stay on offer beside the ones it was refused for: without
+    // them the dialog could never offer both.
+    $accepted = isset($task->options['static_accept']) ? $task->options['static_accept'] : '';
+    // In a runner started without a fork the errors reach the task's log
+    // only after this.
+    foreach ((array) drush_get_error_log() as $errors) {
+      $messages = array_merge($messages, array_filter((array) $errors, 'is_string'));
+    }
+  }
+  $said = hosting_static_cutover_parse($messages);
+  $fields = array(
+    'refused' => implode(',', hosting_static_points(array_merge($said['refused'], hosting_static_points($accepted)))),
+  );
+  if ($said['backup'] !== '') {
+    $fields['backup'] = substr($said['backup'], 0, 255);
+    $fields['backup_mb'] = substr($said['backup_mb'], 0, 32);
+  }
+  hosting_static_copy_save($task->static_copy_nid, $fields);
+}
+
+/**
+ * Implements hook_post_hosting_TASK_TYPE_task().
+ */
+function hosting_static_post_hosting_static_cutover_task($task, $data) {
+  hosting_static_record_cutover($task, FALSE);
+}
+
+/**
+ * Implements hook_hosting_TASK_TYPE_task_rollback().
+ */
+function hosting_static_hosting_static_cutover_task_rollback($task, $data) {
+  hosting_static_record_cutover($task, TRUE);
+}
+
+/**
+ * Implements hook_post_hosting_TASK_TYPE_task().
+ *
+ * A node id given again never inherits what is kept here.
+ */
+function hosting_static_post_hosting_delete_task($task, $data) {
+  if (!isset($task->ref)) {
+    return;
+  }
+  if ($task->ref->type == 'platform') {
+    if (variable_get(HOSTING_STATIC_PLATFORM_VAR . $task->ref->nid, NULL) !== NULL) {
+      variable_del(HOSTING_STATIC_PLATFORM_VAR . $task->ref->nid);
+    }
+  }
+  elseif ($task->ref->type == 'site') {
+    hosting_static_copy_forget($task->ref->nid);
+  }
+}
+
+/**
+ * Implements hook_node_delete().
+ */
+function hosting_static_node_delete($node) {
+  if ($node->type == 'site') {
+    hosting_static_copy_forget($node->nid);
+  }
+}
+
+/**
+ * Implements hook_hosting_TASK_OBJECT_context_options().
+ *
+ * No column holds an install_method, so it is derived from the platform, as
+ * hosting_grav does it.
+ */
+function hosting_static_hosting_site_context_options(&$task) {
+  if (isset($task->ref) && empty($task->context_options['install_method']) && hosting_static_site_is_static($task->ref)) {
+    $task->context_options['install_method'] = HOSTING_STATIC_INSTALL_METHOD;
+  }
+}
+
+/**
+ * The package nodes of the static profile.
+ */
+function hosting_static_profile_nids() {
+  $nids = &drupal_static(__FUNCTION__);
+  if (!isset($nids)) {
+    $nids = db_query("SELECT DISTINCT nid FROM {hosting_package} WHERE package_type = 'profile' AND short_name = :name", array(':name' => HOSTING_STATIC_INSTALL_METHOD))->fetchCol();
+  }
+  return $nids;
+}
+
+/**
+ * Implements hook_hosting_site_options_alter().
+ *
+ * A static platform is offered to no other site, and no other platform to a
+ * static copy.
+ */
+function hosting_static_hosting_site_options_alter(&$return, &$node) {
+  $is_static = isset($node->platform) && hosting_static_platform_is_static($node->platform);
+  if (!empty($return['platform']) && is_array($return['platform'])) {
+    $kept = array();
+    foreach ($return['platform'] as $nid) {
+      if (hosting_static_platform_is_static($nid) == $is_static) {
+        $kept[] = $nid;
+      }
+    }
+    $return['platform'] = $kept;
+  }
+  if (!$is_static && !empty($return['profile']) && is_array($return['profile'])) {
+    $return['profile'] = array_values(array_diff($return['profile'], hosting_static_profile_nids()));
+  }
+}
+
+/**
+ * Implements hook_form_alter().
+ *
+ * A static copy is made by its task, never by the form for a new site. Not
+ * the hook for this one form: the sign-up form calls only this one for the
+ * site form it holds.
+ */
+function hosting_static_form_alter(&$form, &$form_state, $form_id) {
+  if ($form_id != 'site_node_form' || !empty($form['#node']->nid)) {
+    return;
+  }
+  if (isset($form['profile']['#options']) && is_array($form['profile']['#options'])) {
+    foreach (hosting_static_profile_nids() as $nid) {
+      unset($form['profile']['#options'][$nid]);
+    }
+  }
+  if (isset($form['platform']['#options']) && is_array($form['platform']['#options'])) {
+    foreach (array_keys($form['platform']['#options']) as $nid) {
+      if (hosting_static_platform_is_static($nid)) {
+        unset($form['platform']['#options'][$nid]);
+      }
+    }
+  }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter().
+ *
+ * The static profile is no default for new sites.
+ */
+function hosting_static_form_hosting_settings_alter(&$form, &$form_state) {
+  unset($form['hosting_default_profile']['#options'][HOSTING_STATIC_INSTALL_METHOD]);
+}
+
+/**
+ * Implements hook_node_validate().
+ *
+ * Only a new node is judged: an existing copy's form cannot change these
+ * fields, and only form submissions get here.
+ */
+function hosting_static_node_validate($node, $form, &$form_state) {
+  if (!isset($node->type) || $node->type != 'site' || !empty($node->nid)) {
+    return;
+  }
+  if ((isset($node->platform) && hosting_static_platform_is_static($node->platform))
+    || (isset($node->profile) && in_array($node->profile, hosting_static_profile_nids()))) {
+    form_set_error('platform', t('This platform holds static copies only. Start Make static copy on the page of the site you want to copy.'));
+  }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter().
+ *
+ * The stock dialogs on a static copy: a backup is files only, and a Delete
+ * takes the last backup of the replaced site with it.
+ */
+function hosting_static_form_hosting_task_confirm_form_alter(&$form, &$form_state) {
+  $node = isset($form_state['build_info']['args'][0]) ? $form_state['build_info']['args'][0] : NULL;
+  if (!hosting_static_site_is_static($node) || !isset($form['task']['#value'])) {
+    return;
+  }
+  if ($form['task']['#value'] == 'backup' && isset($form['parameters']['backup_mode']['#options'])) {
+    $mode = 'site_files_without_db_backup';
+    $form['parameters']['backup_mode']['#options'] = array($mode => t('The files of the static copy'));
+    $form['parameters']['backup_mode']['#default_value'] = $mode;
+    $form['parameters']['backup_mode']['#description'] = t('A static copy has no database. The backup holds its pages, its files and its record, without the last backup of the site it replaced: that one is a backup already.');
+  }
+  if ($form['task']['#value'] == 'delete') {
+    $row = hosting_static_copy_load($node->nid);
+    if ($row && $row->backup !== '') {
+      $form['static_backup'] = array(
+        '#markup' => '<p>' . t('The last backup of @site (@file, @mb MB) is deleted with this static copy. The backup this Delete takes does not hold it. If you want to keep it, ask your host to put it aside first.', array(
+          '@site' => $row->source_title,
+          '@file' => $row->backup,
+          '@mb' => $row->backup_mb,
+        )) . '</p>',
+      );
+    }
+  }
+}
+
+/**
+ * Implements hook_node_view().
+ */
+function hosting_static_node_view($node, $view_mode, $langcode) {
+  if ($node->type != 'site' || $view_mode != 'full' || empty($node->nid)) {
+    return;
+  }
+  if (hosting_static_site_is_static($node)) {
+    hosting_static_view_copy($node);
+    return;
+  }
+  $row = hosting_static_copy_of($node->nid);
+  if ($row) {
+    $node->content['info']['static_copy'] = array(
+      '#type' => 'item',
+      '#title' => t('Static copy'),
+      '#markup' => t('!link, made on @date: @state', array(
+        '!link' => _hosting_node_link($row->nid),
+        '@date' => format_date($row->run_date),
+        '@state' => hosting_static_state_label($row),
+      )),
+      '#weight' => 20,
+    );
+  }
+}
+
+/**
+ * The page of a static copy: what it is, and what its last run found.
+ */
+function hosting_static_view_copy($node) {
+  $row = hosting_static_copy_load($node->nid);
+  if (!$row) {
+    return;
+  }
+  $source = node_load($row->source_nid);
+  $gone = !is_object($source) || $source->site_status == HOSTING_SITE_DELETED;
+  $node->content['info']['static_copy'] = array(
+    '#type' => 'item',
+    '#title' => t('Static copy'),
+    '#markup' => t('Static copy of !site made on @date: @state', array(
+      '!site' => $gone ? check_plain($row->source_title) : _hosting_node_link($source->nid),
+      '@date' => format_date($row->run_date),
+      '@state' => hosting_static_state_label($row),
+    )),
+    '#weight' => 20,
+  );
+
+  if (!empty($row->promoted)) {
+    $node->content['info']['static_promoted'] = array(
+      '#type' => 'item',
+      '#title' => t('In place of the site since'),
+      '#markup' => format_date($row->promoted),
+      '#weight' => 21,
+    );
+  }
+  if ($row->backup !== '') {
+    $folder = hosting_site_server_folder($node);
+    $node->content['info']['static_backup'] = array(
+      '#type' => 'item',
+      '#title' => t('Last backup of the site'),
+      '#markup' => t('@file, @mb MB. It is deleted with this static copy.', array(
+        '@file' => ($folder ? $folder . '/' : '') . 'record/' . $row->backup,
+        '@mb' => $row->backup_mb,
+      )),
+      '#weight' => 22,
+    );
+  }
+  if (!empty($row->promoted) && $row->certificate !== '') {
+    $node->content['info']['static_certificate'] = array(
+      '#type' => 'item',
+      '#title' => t('Certificate'),
+      '#markup' => $row->certificate === 'ok'
+        ? t('In place')
+        : t('Not in place yet. Run Verify on this site to order it again.'),
+      '#weight' => 23,
+    );
+  }
+
+  $report = hosting_static_copy_report($row);
+  $lines = hosting_static_show_lines($report['summary']);
+  if ($lines !== '') {
+    $run = $row->run_task ? node_load($row->run_task) : FALSE;
+    if (is_object($run) && node_access('view', $run)) {
+      $lines .= '<p>' . l(t('The whole report is in the log of the task'), 'node/' . $run->nid) . '</p>';
+    }
+    $node->content['info']['static_report'] = array(
+      '#type' => 'item',
+      '#title' => t('Report of the last run'),
+      '#markup' => $lines,
+      '#weight' => 24,
+    );
+  }
+}
+
+/**
+ * Implements hook_preprocess_node().
+ *
+ * Badge static copies and their platform beside the title, as hosting_grav
+ * badges its own. A theme without the style shows the plain label.
+ */
+function hosting_static_preprocess_node(&$variables) {
+  if (empty($variables['node']) || !is_object($variables['node'])) {
+    return;
+  }
+  $node = $variables['node'];
+  if ($node->type == 'platform' && hosting_static_platform_is_static($node->nid)) {
+    $class = 'platform-static';
+    $label = t('Static copies');
+  }
+  elseif (hosting_static_site_is_static($node)) {
+    $class = 'site-static';
+    $label = t('Static copy');
+  }
+  else {
+    return;
+  }
+  $variables['classes_array'][] = $class;
+  $variables['title_suffix']['static_badge'] = array(
+    '#markup' => ' <span class="static-badge">' . $label . '</span>',
+  );
+}

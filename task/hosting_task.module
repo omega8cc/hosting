@@ -312,6 +312,10 @@ function _hosting_task_create_permission($task_type, $ref_type) {
  */
 function hosting_task_menu_access($node, $task) {
   if (user_access("create " . $task . " task")) {
+    // A static copy and its platform take only the tasks their backend has.
+    if (function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($node, $task)) {
+      return FALSE;
+    }
     if ($node->type == 'site') {
       // The platform and server branches below check node access; the site
       // branch never did, so any holder of a 'create <task> task' permission

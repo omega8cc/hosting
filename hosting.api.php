@@ -104,6 +104,9 @@ function hook_drush_context_import($context, &$node) {
  *   - 'disable': A function name to call when this feature is disabled.
  *   - 'group': The group that this feature belongs to, should be either NULL or
  *     'experimental' (or 'required' for core features).
+ *   - 'grant_permissions': FALSE leaves every permission of the module for an
+ *     administrator to hand out. By default the Aegir administrator role gets
+ *     them all when the feature is enabled.
  *
  * @see hosting_get_features()
  */

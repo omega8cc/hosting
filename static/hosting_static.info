@@ -1,0 +1,9 @@
+name = Hosting Static Copies
+description = Makes a static copy of a retiring site and puts it in the site's place: files only, served by the web server, with no database and no PHP.
+package = Hosting
+dependencies[] = hosting
+dependencies[] = hosting_grav
+dependencies[] = hosting_platform
+dependencies[] = hosting_site
+dependencies[] = hosting_task
+core = 7.x
