@@ -866,6 +866,8 @@ function hosting_task_static_cutover_form_validate($form, &$form_state) {
   $form_state['values']['parameters'] = array(
     'confirm' => $pair['target'],
     'accept' => implode(',', hosting_static_points(isset($params['accept']) ? $params['accept'] : '')),
+    // The run of the copy these answers are about.
+    'run' => (int) $pair['row']->run_task,
   );
 }
 

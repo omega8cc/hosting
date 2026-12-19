@@ -151,12 +151,16 @@ function _hosting_static_pre_cutover_task($task) {
   $task->args[2] = $pair['target'];
   $task->options['static_confirm'] = $pair['target'];
   $task->options['static_cutover_checked'] = 1;
-  // Only what the copy is known to fail on now, the points its dialog offers:
-  // a retried task has its old answers, and the copy may have been made again.
-  $task->options['static_accept'] = implode(',', array_intersect(
-    hosting_static_points(isset($task->task_args['accept']) ? $task->task_args['accept'] : ''),
-    hosting_static_copy_failed($pair['row'])
-  ));
+  // Only points of the copy as it is now: a retried task has its old answers,
+  // and one given for an earlier run of the copy says nothing about this one.
+  $accept = array();
+  if (!empty($task->task_args['run']) && (int) $task->task_args['run'] === (int) $pair['row']->run_task) {
+    $accept = array_intersect(
+      hosting_static_points(isset($task->task_args['accept']) ? $task->task_args['accept'] : ''),
+      hosting_static_copy_failed($pair['row'])
+    );
+  }
+  $task->options['static_accept'] = implode(',', $accept);
   if (is_object($pair['source'])) {
     $task->options['cutover_source'] = hosting_context_name($pair['source']->nid);
     $task->options['cutover_source_nid'] = $pair['source']->nid;
