@@ -429,7 +429,12 @@ function hosting_features_enable($features, $rebuild = TRUE, $enable = TRUE) {
       }
       $role_perms = isset($all_features[$feature]['role_permissions']) ? $all_features[$feature]['role_permissions'] : array();
 
-      hosting_add_permissions($module, $role_perms);
+      // A feature that leaves its permissions for an administrator to hand out
+      // per panel says so; those of every other feature go to the roles it
+      // names and to the Aegir admin role.
+      if (!isset($all_features[$feature]['grant_permissions']) || $all_features[$feature]['grant_permissions']) {
+        hosting_add_permissions($module, $role_perms);
+      }
     }
 
     if ($rebuild) {

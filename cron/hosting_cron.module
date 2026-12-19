@@ -15,17 +15,21 @@ define('ADV_CRON_TURNED_OFF', 0);
 define('ADV_CRON_MAX_PLL', 5);
 
 /**
- * Is this site's platform a foreign flat-file CMS?
+ * Is this site's platform a foreign flat-file CMS, or one of static copies?
  *
- * Union-shaped: each foreign-CMS frontend module contributes its predicate and
- * the whole thing is inert while those modules are off. Both predicates read a
- * per-platform variable, so this stays cheap enough to call per candidate row.
+ * Neither has a cron route. Union-shaped: each frontend module contributes its
+ * predicate and the whole thing is inert while those modules are off. All of
+ * them read a per-platform variable, so this stays cheap enough to call per
+ * candidate row.
  */
 function _hosting_cron_platform_is_foreign_cms($platform_nid) {
   if (function_exists('hosting_grav_platform_is_grav') && hosting_grav_platform_is_grav($platform_nid)) {
     return TRUE;
   }
   if (function_exists('hosting_txp_platform_is_txp') && hosting_txp_platform_is_txp($platform_nid)) {
+    return TRUE;
+  }
+  if (function_exists('hosting_static_platform_is_static') && hosting_static_platform_is_static($platform_nid)) {
     return TRUE;
   }
   return FALSE;
@@ -44,7 +48,8 @@ function _hosting_cron_foreign_cms_platforms() {
   }
   $platforms = array();
   if (!function_exists('hosting_grav_platform_is_grav')
-    && !function_exists('hosting_txp_platform_is_txp')) {
+    && !function_exists('hosting_txp_platform_is_txp')
+    && !function_exists('hosting_static_platform_is_static')) {
     return $platforms;
   }
   $result = db_query('SELECT nid FROM {node} WHERE type = :type', array(':type' => 'platform'));

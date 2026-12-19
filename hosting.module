@@ -1271,9 +1271,9 @@ function hosting_node_delete_refusal($node) {
 /**
  * The site's own folder on its platform, when it holds the site.
  *
- * The marker is the file each backend finds a site by: settings.php for
- * Drupal and Backdrop, system/defines.php for Grav, private/config.php for
- * Textpattern.
+ * The marker is what each backend finds a site by: settings.php for Drupal
+ * and Backdrop, system/defines.php for Grav, private/config.php for
+ * Textpattern, and the record folder for a static copy.
  *
  * @param object $node
  *   A loaded site node.
@@ -1297,6 +1297,9 @@ function hosting_site_server_folder($node) {
     if (is_file($folder . '/' . $marker)) {
       return $folder;
     }
+  }
+  if (is_dir($folder . '/record')) {
+    return $folder;
   }
   return FALSE;
 }

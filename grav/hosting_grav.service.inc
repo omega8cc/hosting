@@ -27,7 +27,7 @@ class hostingService_db_none extends hostingService_db {
     $form['note'] = array(
       '#type' => 'item',
       '#title' => t('No MySQL database'),
-      '#markup' => t('This server gives a site no MySQL database. Attach only Grav sites to it: a site that keeps everything in files, or a KahunaCart store kept in its own SQLite file (Verify warns about it, BOA does not run its worker, and Clone refuses the site). A shop belongs on a MySQL server. The backend maps this server to a null service and every database operation becomes a no-op.'),
+      '#markup' => t('This server gives a site no MySQL database. Attach only Grav sites and static copies to it. A Grav site here keeps everything in files, or is a KahunaCart store kept in its own SQLite file (Verify warns about it, BOA does not run its worker, and Clone refuses the site). A shop belongs on a MySQL server. The backend maps this server to a null service and every database operation becomes a no-op.'),
     );
   }
 

@@ -167,25 +167,26 @@ function hosting_subdirs_address_error($address) {
   if ($owner && $owner != $parent) {
     return t('@parent is an alias of @site: use @site/@subdir instead.', array('@parent' => $parent, '@site' => $owner, '@subdir' => $subdir));
   }
-  // Only Drupal and Backdrop sites carry subdirectory sites: a Grav or
-  // Textpattern site's vhost includes no subdirectory configs.
+  // Only Drupal and Backdrop sites carry subdirectory sites: the vhost of a
+  // Grav, Textpattern or static site includes no subdirectory configs.
   $platform = db_query("SELECT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE n.type = 'site' AND n.title = :title AND s.status <> :deleted", array(':title' => $parent, ':deleted' => HOSTING_SITE_DELETED))->fetchField();
   if (hosting_subdirs_platform_is_foreign($platform)) {
-    return t('@parent is a Grav or Textpattern site, which cannot carry subdirectory sites.', array('@parent' => $parent));
+    return t('@parent is a Grav, Textpattern or static site, which cannot carry subdirectory sites.', array('@parent' => $parent));
   }
   return FALSE;
 }
 
 /**
- * Whether a platform runs Grav or Textpattern, neither of which is served
- * from a subdirectory or carries subdirectory sites.
+ * Whether a platform runs Grav or Textpattern or holds static copies, none of
+ * which is served from a subdirectory or carries subdirectory sites.
  */
 function hosting_subdirs_platform_is_foreign($platform) {
   if (empty($platform)) {
     return FALSE;
   }
   return (module_exists('hosting_grav') && hosting_grav_platform_is_grav($platform))
-    || (module_exists('hosting_txp') && hosting_txp_platform_is_txp($platform));
+    || (module_exists('hosting_txp') && hosting_txp_platform_is_txp($platform))
+    || (module_exists('hosting_static') && hosting_static_platform_is_static($platform));
 }
 
 /**
