@@ -280,6 +280,16 @@ function hosting_subdirs_site_form_validate($form, &$form_state) {
     if (hosting_subdirs_is_a_subdir($title) && ($error = hosting_subdirs_address_error($title))) {
       form_set_error('title', $error);
     }
+    // The site is checked under its subdomain form; the subdirectory's own
+    // vhost serves its domain, which another account or the server's own
+    // config may serve (hosting_allow_domain()).
+    elseif (hosting_subdirs_is_a_subdir($title)) {
+      $domain = explode('/', $title, 2);
+      $nid = isset($form_state['node']->nid) ? $form_state['node']->nid : 0;
+      if (!hosting_allow_domain($domain[0], array('nid' => $nid))) {
+        form_set_error('title', t('The domain name you have specified is already in use.'));
+      }
+    }
   }
   if (isset($form_state['values']['aliases'])) {
     $aliases = $form_state['values']['aliases'] = array_filter($form_state['values']['aliases']);
