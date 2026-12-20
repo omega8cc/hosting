@@ -94,7 +94,12 @@ function hosting_subdirs_validate_alias($site, $alias, $key) {
     return hosting_alias_validate_alias($site, $alias, $key);
   }
 
-  if (!hosting_alias_allow_domain($alias, array('nid' => $site->nid)) || $alias == $site->title) {
+  // The subdirectory's own vhost serves its domain while no vhost of this
+  // account does: a domain another account or the server's own config
+  // serves is in use (hosting_allow_domain()).
+  $domain = explode('/', $alias, 2);
+  if (!hosting_alias_allow_domain($alias, array('nid' => $site->nid)) || $alias == $site->title
+    || !hosting_allow_domain($domain[0], array('nid' => $site->nid))) {
     form_set_error("aliases][$key", t('The domain name @alias is already in use', array('@alias' => $alias)));
   }
   if (!hosting_subdirs_valid_fqdn_subdir($alias)) {
