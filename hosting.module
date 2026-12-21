@@ -906,6 +906,10 @@ function hosting_names_map_holds($map, $name) {
 /**
  * The host names a site has now: its name and its aliases.
  *
+ * Read once a request, and before a save (hosting_alias_node_presave()): a
+ * save wipes the site's alias rows before it writes the new ones, and the
+ * names the site had stay its own while those are judged.
+ *
  * @param int $nid
  *   The site's node id.
  *
@@ -913,6 +917,11 @@ function hosting_names_map_holds($map, $name) {
  *   Lowercase names.
  */
 function hosting_site_current_names($nid) {
+  static $had = array();
+  $nid = (int) $nid;
+  if (isset($had[$nid])) {
+    return $had[$nid];
+  }
   $names = array();
   $title = db_query('SELECT title FROM {node} WHERE nid = :nid', array(':nid' => $nid))->fetchField();
   if (is_string($title) && $title !== '') {
@@ -924,6 +933,7 @@ function hosting_site_current_names($nid) {
       $names[] = rtrim(strtolower($alias), '.');
     }
   }
+  $had[$nid] = $names;
   return $names;
 }
 

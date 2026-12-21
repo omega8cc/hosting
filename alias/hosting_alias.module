@@ -454,6 +454,18 @@ function hosting_alias_redirection_save($node) {
 }
 
 /**
+ * Implements hook_node_presave().
+ *
+ * The names a saved site has, read while its alias rows are still there: they
+ * stay its own while the new ones are judged (hosting_allow_domain()).
+ */
+function hosting_alias_node_presave($node) {
+  if ($node->type == 'site' && !empty($node->nid) && function_exists('hosting_site_current_names')) {
+    hosting_site_current_names($node->nid);
+  }
+}
+
+/**
  * Implements hook_node_insert().
  */
 function hosting_alias_node_insert($node) {
