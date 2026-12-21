@@ -94,7 +94,12 @@ function hosting_subdirs_validate_alias($site, $alias, $key) {
     return hosting_alias_validate_alias($site, $alias, $key);
   }
 
-  if (!hosting_alias_allow_domain($alias, array('nid' => $site->nid)) || $alias == $site->title) {
+  // The subdirectory's own vhost serves its domain while no vhost of this
+  // account does: a domain another account or the server's own config
+  // serves is in use (hosting_allow_domain()).
+  $domain = explode('/', $alias, 2);
+  if (!hosting_alias_allow_domain($alias, array('nid' => $site->nid)) || $alias == $site->title
+    || !hosting_allow_domain($domain[0], array('nid' => $site->nid))) {
     form_set_error("aliases][$key", t('The domain name @alias is already in use', array('@alias' => $alias)));
   }
   if (!hosting_subdirs_valid_fqdn_subdir($alias)) {
@@ -274,6 +279,16 @@ function hosting_subdirs_site_form_validate($form, &$form_state) {
     $title = hosting_site_clean_domain($form_state['values']['title']);
     if (hosting_subdirs_is_a_subdir($title) && ($error = hosting_subdirs_address_error($title))) {
       form_set_error('title', $error);
+    }
+    // The site is checked under its subdomain form; the subdirectory's own
+    // vhost serves its domain, which another account or the server's own
+    // config may serve (hosting_allow_domain()).
+    elseif (hosting_subdirs_is_a_subdir($title)) {
+      $domain = explode('/', $title, 2);
+      $nid = isset($form_state['node']->nid) ? $form_state['node']->nid : 0;
+      if (!hosting_allow_domain($domain[0], array('nid' => $nid))) {
+        form_set_error('title', t('The domain name you have specified is already in use.'));
+      }
     }
   }
   if (isset($form_state['values']['aliases'])) {
