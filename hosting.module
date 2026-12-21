@@ -791,6 +791,14 @@ function hosting_allow_domain($url, $params = array()) {
     $nid = (int) $params->nid;
   }
   $own = $nid ? hosting_site_current_names($nid) : array();
+  // a subdirectory name the site has (domain/path) is served under its
+  // domain, so the domain is the site's own too
+  foreach ($own as $had) {
+    $slash = strpos($had, '/');
+    if ($slash !== FALSE) {
+      $own[] = rtrim(substr($had, 0, $slash), '.');
+    }
+  }
   if (in_array($name, $own, TRUE)) {
     return TRUE;
   }
