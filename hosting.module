@@ -761,6 +761,165 @@ function hosting_domain_allowed($url, $params = array()) {
 }
 
 /**
+ * Implements hook_allow_domain().
+ *
+ * Disallow a host name another account's site on this server, or the
+ * server's own config, serves. Root writes each account's control panel a
+ * names map (/data/conf/ngxnames/<account>.map, the master's as aegir.map)
+ * that only that panel's web user reads: the names held against the account,
+ * as SHA-256 digests, never a name, account or path. A missing or unreadable
+ * map allows the name, and the task's own check decides (the names broker).
+ * The names the site already has (params nid) are allowed as they are, so a
+ * site with an older conflict still saves.
+ *
+ * @see hosting_domain_allowed()
+ */
+function hosting_allow_domain($url, $params = array()) {
+  $map = hosting_names_map();
+  if (empty($map['keys']) || !is_string($url)) {
+    return TRUE;
+  }
+  $name = rtrim(strtolower(trim($url)), '.');
+  if ($name === '') {
+    return TRUE;
+  }
+  $nid = 0;
+  if (is_array($params) && isset($params['nid'])) {
+    $nid = (int) $params['nid'];
+  }
+  elseif (is_object($params) && isset($params->nid)) {
+    $nid = (int) $params->nid;
+  }
+  $own = $nid ? hosting_site_current_names($nid) : array();
+  if (in_array($name, $own, TRUE)) {
+    return TRUE;
+  }
+  // A subdirectory site or alias (domain/path) is served under its domain.
+  $slash = strpos($name, '/');
+  if ($slash !== FALSE) {
+    $name = rtrim(substr($name, 0, $slash), '.');
+    if ($name === '' || in_array($name, $own, TRUE)) {
+      return TRUE;
+    }
+  }
+  return !hosting_names_map_holds($map, $name);
+}
+
+/**
+ * This control panel's names map, read once a request.
+ *
+ * @return array
+ *   'keys' (each "x|l|t <digest>" line as a key) and 'inuse', or empty
+ *   when there is no map this panel can read.
+ */
+function hosting_names_map() {
+  static $map = NULL;
+  if (!is_null($map)) {
+    return $map;
+  }
+  $map = array();
+  $root = defined('DRUPAL_ROOT') ? realpath(DRUPAL_ROOT) : FALSE;
+  if (!is_string($root)) {
+    return $map;
+  }
+  if (preg_match('@^/data/disk/([a-z][a-z0-9_]{0,31})/@', $root . '/', $m)) {
+    $file = '/data/conf/ngxnames/' . $m[1] . '.map';
+  }
+  elseif (strpos($root . '/', '/var/aegir/') === 0) {
+    $file = '/data/conf/ngxnames/aegir.map';
+  }
+  else {
+    return $map;
+  }
+  $text = @file_get_contents($file);
+  if (!is_string($text) || strpos($text, "# ngxstore names map 1\n") !== 0) {
+    return $map;
+  }
+  $map = array('keys' => array(), 'inuse' => FALSE);
+  foreach (explode("\n", $text) as $line) {
+    if (preg_match('/^[xlt] [0-9a-f]{64}$/', $line)) {
+      $map['keys'][$line] = TRUE;
+    }
+    elseif ($line === 'inuse 1') {
+      $map['inuse'] = TRUE;
+    }
+  }
+  return $map;
+}
+
+/**
+ * Whether a names map holds a host name, as the store's held judges it.
+ *
+ * A name *.s holds by s's wildcard; .s by s and its wildcard; p.* by its
+ * prefix p; any other name by itself, and while the store is in use also by
+ * a wildcard that reaches it (*.s of a suffix s, p.* of a prefix p).
+ *
+ * @param array $map
+ *   From hosting_names_map().
+ * @param string $name
+ *   A lowercase host name.
+ *
+ * @return bool
+ *   TRUE when the map holds it.
+ */
+function hosting_names_map_holds($map, $name) {
+  $keys = array();
+  if (preg_match('/^\*\.([^*]+)$/', $name, $m)) {
+    $keys[] = 'l ' . hash('sha256', $m[1]);
+  }
+  elseif (preg_match('/^([^*]+)\.\*$/', $name, $m)) {
+    $keys[] = 't ' . hash('sha256', $m[1]);
+  }
+  elseif (strpos($name, '*') !== FALSE || substr($name, 0, 1) === '~') {
+    return FALSE;
+  }
+  elseif (preg_match('/^\.([^.].*)$/', $name, $m)) {
+    $keys[] = 'x ' . hash('sha256', $m[1]);
+    $keys[] = 'l ' . hash('sha256', $m[1]);
+  }
+  else {
+    $keys[] = 'x ' . hash('sha256', $name);
+    if (!empty($map['inuse'])) {
+      $labels = explode('.', $name);
+      for ($i = 1; $i < count($labels); $i++) {
+        $keys[] = 'l ' . hash('sha256', implode('.', array_slice($labels, $i)));
+        $keys[] = 't ' . hash('sha256', implode('.', array_slice($labels, 0, $i)));
+      }
+    }
+  }
+  foreach ($keys as $key) {
+    if (isset($map['keys'][$key])) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * The host names a site has now: its name and its aliases.
+ *
+ * @param int $nid
+ *   The site's node id.
+ *
+ * @return array
+ *   Lowercase names.
+ */
+function hosting_site_current_names($nid) {
+  $names = array();
+  $title = db_query('SELECT title FROM {node} WHERE nid = :nid', array(':nid' => $nid))->fetchField();
+  if (is_string($title) && $title !== '') {
+    $names[] = rtrim(strtolower($title), '.');
+  }
+  if (db_table_exists('hosting_site_alias')) {
+    $rows = db_query('SELECT a.alias FROM {hosting_site_alias} a JOIN {node} n ON n.nid = a.nid AND n.vid = a.vid WHERE a.nid = :nid', array(':nid' => $nid))->fetchCol();
+    foreach ($rows as $alias) {
+      $names[] = rtrim(strtolower($alias), '.');
+    }
+  }
+  return $names;
+}
+
+/**
  * Initial hosting setup drush command.
  *
  * Runs the 'hosting-dispatch' command, and sets up the crontab.
