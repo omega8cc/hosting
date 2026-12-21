@@ -105,7 +105,7 @@ function hosting_alias_form_data(&$form, &$form_state) {
   $automatic_aliases = hosting_alias_get_aliases($form['#node'], HOSTING_ALIAS_AUTOMATIC);
   if (count($automatic_aliases)) {
     foreach ($automatic_aliases as $link) {
-      $links[] = l($link, "http://$link");
+      $links[] = _hosting_alias_link($link);
     }
     $form['aliases_automatic'] = array(
       '#type' => 'item',
@@ -454,6 +454,18 @@ function hosting_alias_redirection_save($node) {
 }
 
 /**
+ * Implements hook_node_presave().
+ *
+ * The names a saved site has, read while its alias rows are still there: they
+ * stay its own while the new ones are judged (hosting_allow_domain()).
+ */
+function hosting_alias_node_presave($node) {
+  if ($node->type == 'site' && !empty($node->nid) && function_exists('hosting_site_current_names')) {
+    hosting_site_current_names($node->nid);
+  }
+}
+
+/**
  * Implements hook_node_insert().
  */
 function hosting_alias_node_insert($node) {
@@ -540,6 +552,22 @@ function hosting_alias_node_load($nodes, $types) {
 }
 
 /**
+ * Returns a link to an alias that opens in a new browser tab.
+ *
+ * A click keeps the control panel's own tab open, as the site's Go to link
+ * does; noopener keeps the opened site from reaching the panel's window.
+ *
+ * @param string $alias
+ *   The alias domain.
+ *
+ * @return string
+ *   The HTML link.
+ */
+function _hosting_alias_link($alias) {
+  return l($alias, "http://$alias", array('attributes' => array('target' => '_blank', 'rel' => 'noopener')));
+}
+
+/**
  * Implements hook_node_view().
  */
 function hosting_alias_node_view($node, $view_mode, $langcode) {
@@ -547,7 +575,7 @@ function hosting_alias_node_view($node, $view_mode, $langcode) {
 
     if (count($node->aliases)) {
       foreach ($node->aliases as $link) {
-        $links[] = l($link, "http://$link");
+        $links[] = _hosting_alias_link($link);
       }
       $node->content['info']['aliases'] = array(
         '#type' => 'item',
@@ -568,7 +596,7 @@ function hosting_alias_node_view($node, $view_mode, $langcode) {
     if (count($node->aliases_automatic)) {
       $links = array();
       foreach ($node->aliases_automatic as $link) {
-        $links[] = l($link, "http://$link");
+        $links[] = _hosting_alias_link($link);
       }
       $node->content['info']['aliases_automatic'] = array(
         '#type' => 'item',
