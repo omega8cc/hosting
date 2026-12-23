@@ -8,22 +8,18 @@ hostingTaskRefreshList = function() {
   var hostingTaskListRefreshCallback = function(data, responseText) {
     // If the node has been modified, reload the whole page.
     if (Drupal.settings.hostingTaskRefresh.changed < data.changed) {
-      // only reload if there is no modal frame currently open
-      if ($(document).data('hostingOpenModalFrame') != true) {
-        // If a specific URL was specified, go there.
-        if (data.navigate_url) {
-          document.location = data.navigate_url;
-        }
-        // Fall back to just doing a reload of the current page.
-        else {
-          document.location.reload();
-        }
+      // If a specific URL was specified, go there.
+      if (data.navigate_url) {
+        document.location = data.navigate_url;
+      }
+      // Fall back to just doing a reload of the current page.
+      else {
+        document.location.reload();
       }
     }
     else {
       $("#hosting-task-list").html(data.markup);
 
-      hostingTaskBindButtons('#hosting-task-list');
       setTimeout("hostingTaskRefreshList()", Drupal.settings.hostingTaskRefresh.refreshTimeout);
     }
   }
@@ -46,7 +42,6 @@ hostingTaskRefreshQueueBlock = function() {
   var hostingTaskQueueRefreshCallback = function(data, responseText) {
     $("#block-views-hosting-task-list-block .content").html(data.markup);
 
-    hostingTaskBindButtons('#block-views-hosting-task-list-block');
     setTimeout("hostingTaskRefreshQueueBlock()", Drupal.settings.hostingTaskRefresh.refreshTimeout);
   }
 
@@ -55,37 +50,8 @@ hostingTaskRefreshQueueBlock = function() {
 }
 
 $(document).ready(function() {
-  $(document).data('hostingOpenModalFrame', false);
   setTimeout("hostingTaskRefreshList()", Drupal.settings.hostingTaskRefresh.refreshTimeout);
   setTimeout("hostingTaskRefreshQueueBlock()", Drupal.settings.hostingTaskRefresh.refreshTimeout);
-  hostingTaskBindButtons($(this));
-  $('#hosting-task-confirm-form-actions a').click(function() {
-    if (parent.Drupal.modalFrame.isOpen) {
-      setTimeout(function() { parent.Drupal.modalFrame.close({}, {}); }, 1);
-      return false;
-    }
-  });
-
 });
-
-hostingTaskBindButtons = function(elem) {
-  $('.hosting-button-dialog', elem).click(function() {
-      $(document).data('hostingOpenModalFrame', true)
-     var options = {
-        url : Drupal.settings.basePath + 'hosting/js' + $(this).attr('href'),
-        draggable : false,
-        width : 600,
-        height : 150,
-        onSubmit : function() {
-          $(document).data('hostingOpenModalFrame', false)
-          hostingTaskRefreshQueueBlock();
-          hostingTaskRefreshList();
-        }
-      }
-      Drupal.modalFrame.open(options);
-      return false;
-   });
-}
-
 
 })(jQuery);
