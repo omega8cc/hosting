@@ -63,6 +63,15 @@ function hosting_client_user_cancel($edit, $account, $method) {
 }
 
 /**
+ * Implements hook_user_delete().
+ */
+function hosting_client_user_delete($account) {
+  db_delete('hosting_client_user')
+    ->condition('user', $account->uid)
+    ->execute();
+}
+
+/**
  * Add visible items when viewing a user().
  *
  * @see hosting_client_user()
@@ -288,7 +297,8 @@ function hosting_client_node_access_records($node) {
       }
 
       // Lookup platforms on this server.
-      $platforms = _hosting_get_platforms($node->nid);
+      $server_nid = $node->nid;
+      $platforms = _hosting_get_platforms($server_nid);
 
       $gids = array();
       foreach ($platforms as $nid => $title) {
@@ -304,7 +314,7 @@ function hosting_client_node_access_records($node) {
       }
 
       // Lookup databaaes hosted on this server.
-      $databases = hosting_get_sites_on_db_server($node->nid);
+      $databases = hosting_get_sites_on_db_server($server_nid);
       foreach ($databases as $nid => $dbname) {
         $node = node_load($nid);
         if (!empty($node->client)) {
@@ -352,6 +362,31 @@ function hosting_client_node_access_records($node) {
       $grants[] = $base_grant;
     }
     return $grants;
+  }
+}
+
+/**
+ * Write the access rows of a site or platform, and of its tasks, again.
+ *
+ * They are stored when a node is saved, and a task takes those of the node it
+ * runs on, so a change of the client leaves the rows of both as they were.
+ *
+ * @param int $nid
+ *   The site or platform.
+ */
+function hosting_client_write_access($nid) {
+  $node = node_load($nid, NULL, TRUE);
+  if (!$node) {
+    return;
+  }
+  node_access_acquire_grants($node);
+  $tasks = db_query("SELECT DISTINCT n.nid, n.status FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE t.rid = :rid", array(':rid' => $nid));
+  foreach ($tasks as $task) {
+    // All the rows are made from; loading each task would read its arguments.
+    $task->type = 'task';
+    $task->rid = $nid;
+    $task->language = LANGUAGE_NONE;
+    node_access_acquire_grants($task);
   }
 }
 

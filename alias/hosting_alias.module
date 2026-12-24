@@ -92,6 +92,13 @@ function hosting_alias_form_site($form_state) {
 }
 
 /**
+ * Whether an alias field holds something.
+ */
+function hosting_alias_is_typed($alias) {
+  return is_string($alias) && trim($alias) !== '';
+}
+
+/**
  * Alter the node form for a site to add the aliases and redirection items.
  *
  * @param array $form
@@ -134,7 +141,10 @@ function hosting_alias_form_data(&$form, &$form_state) {
 
   // Get the list of existing aliases, either from form_state or the node.
   if (isset($form_state['input']['aliases'])) {
-    $aliases = array_filter($form_state['input']['aliases']);
+    // One field is built for each alias, so what was typed is moved up over
+    // the fields left blank: past them it had no field and was lost.
+    $aliases = array_values(array_filter((array) $form_state['input']['aliases'], 'hosting_alias_is_typed'));
+    $form_state['input']['aliases'] = $aliases;
   }
   elseif (isset($form['#node']->aliases)) {
     $aliases = array_filter($form['#node']->aliases);
