@@ -12,7 +12,7 @@ function hosting_api_hosting_feature() {
   // never be the name of a directory or a command file of the backend.
   $features['panelapi'] = array(
     'title' => t('Panel interface for programs on this server'),
-    'description' => t('Lets one other program on the same server show the panel to a person who signs in with their panel account. It answers only where the server\'s administrator has switched it on, and only to accounts with the permission to use it.'),
+    'description' => t('Lets one other program on the same server show the panel to a person who signs in with their panel account, and make or change a site for them. It answers only where the server\'s administrator has switched it on, and only to accounts with the permission to use it.'),
     // Ships disabled, and its permission is granted to no role.
     'status' => HOSTING_FEATURE_DISABLED,
     'module' => 'hosting_api',

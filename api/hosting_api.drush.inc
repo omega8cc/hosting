@@ -3,7 +3,7 @@
  * @file
  * Drush commands for the operator of a server with the panel interface.
  *
- * Neither changes a site or a task. PHP 5.6 floor: Drush loads this file with
+ * None changes a site or a task. PHP 5.6 floor: Drush loads this file with
  * the panel, whether or not the module is on.
  */
 
@@ -12,7 +12,10 @@
  */
 function hosting_api_drush_command() {
   $items['hosting-api-state'] = array(
-    'description' => dt('Show whether the panel interface is on, who may use it and how many are signed in.'),
+    'description' => dt('Show whether the panel interface is on, who may use it and how many are signed in, or why a call failed.'),
+    'arguments' => array(
+      'reference' => dt('The reference a caller was given with "failed": shows the reason instead.'),
+    ),
     'bootstrap' => DRUSH_BOOTSTRAP_DRUPAL_FULL,
   );
   $items['hosting-api-end-all'] = array(
@@ -23,11 +26,23 @@ function hosting_api_drush_command() {
 }
 
 /**
- * Drush callback: the state, one fact a line.
+ * Drush callback: the state, or a failed call, one fact a line.
  */
-function drush_hosting_api_state() {
+function drush_hosting_api_state($reference = '') {
   if (!module_exists('hosting_api')) {
     drush_print('module: off');
+    return;
+  }
+  if ($reference !== '') {
+    // The table is missing until the panel's database update has run.
+    $row = db_table_exists('hosting_api_failure') ? db_query('SELECT * FROM {hosting_api_failure} WHERE reference = :reference', array(':reference' => $reference))->fetchObject() : FALSE;
+    if (!$row) {
+      return drush_set_error('HOSTING_API_REFERENCE', dt('No call that failed has this reference. They are kept for 90 days.'));
+    }
+    drush_print('when: ' . format_date($row->created, 'custom', 'Y-m-d H:i:s'));
+    drush_print('account: ' . $row->uid);
+    drush_print('call: ' . $row->address);
+    drush_print('reason: ' . $row->reason);
     return;
   }
   $roles = array_values(user_roles(TRUE, 'use the panel interface'));

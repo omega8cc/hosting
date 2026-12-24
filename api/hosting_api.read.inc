@@ -27,14 +27,13 @@ define('HOSTING_API_LOG_LINES', 500);
  * about any site or person.
  */
 function hosting_api_read_status($request) {
-  $why = hosting_panel_write_refusal();
-  $words = array('moving' => 'panel_moving', 'maintenance' => 'maintenance', 'standby' => 'standby');
+  $why = hosting_api_write_refusal();
   $last = hosting_queue_last_run('dispatch');
   return array(
     'version' => HOSTING_API_VERSION,
     'takes_changes' => $why === '',
     // The same word a refused change would carry.
-    'why_not' => $why === '' ? NULL : $words[$why],
+    'why_not' => $why === '' ? NULL : $why,
     'queue_last_run' => $last ? (int) $last : NULL,
   );
 }
@@ -87,10 +86,17 @@ function hosting_api_read_sites($request) {
 }
 
 /**
- * GET sites/<nid>: one site with its last tasks and backups.
+ * GET sites/<nid>: one site with its last tasks and backups, and what this
+ * person may change of it.
  */
 function hosting_api_read_site($request) {
-  $site = hosting_api_node($request['args'][0], 'site');
+  return array('site' => hosting_api_site_facts(hosting_api_node($request['args'][0], 'site')));
+}
+
+/**
+ * What the interface says about a site to a person who sees it.
+ */
+function hosting_api_site_facts($site) {
   $aliases = isset($site->aliases) && is_array($site->aliases) ? array_values($site->aliases) : array();
   $data = array(
     'nid' => (int) $site->nid,
@@ -113,7 +119,18 @@ function hosting_api_read_site($request) {
   $data['tasks'] = hosting_api_site_tasks($site);
   $backups = hosting_api_backups($site, 10, NULL);
   $data['backups'] = $backups['backups'];
-  return array('site' => $data);
+  $data['edit'] = NULL;
+  // BOA closes the form of the panel's own site, by the page's address.
+  if (node_access('update', $site) && !hosting_api_is_panel($site)) {
+    module_load_include('inc', 'hosting_api', 'hosting_api.site');
+    try {
+      $data['edit'] = hosting_api_site_editable($site);
+    }
+    catch (HostingApiRefusal $e) {
+      // The panel closes the form to this person, not the site.
+    }
+  }
+  return $data;
 }
 
 /**
@@ -189,7 +206,8 @@ function hosting_api_read_task_log($request) {
       'line' => (int) $row->lid,
       'type' => hosting_api_text($row->type),
       'time' => (int) $row->timestamp,
-      'text' => hosting_api_plain($row->message),
+      // The address of a repository can have a login in it.
+      'text' => preg_replace('#(://)\S*@#', '$1***@', hosting_api_plain($row->message)),
     );
   }
   return array(
@@ -378,14 +396,21 @@ function hosting_api_task_facts($task) {
 }
 
 /**
+ * Whether a site is the panel itself.
+ */
+function hosting_api_is_panel($site) {
+  $profile = node_load($site->profile);
+  return $profile && isset($profile->short_name) && $profile->short_name === 'hostmaster';
+}
+
+/**
  * Backups of a site, the newest first, from the one after a bookmark on.
  *
  * Never the name of the file: the panel shows none.
  */
 function hosting_api_backups($site, $limit, $after) {
   // The panel offers no backups of its own site.
-  $profile = node_load($site->profile);
-  if ($profile && isset($profile->short_name) && $profile->short_name === 'hostmaster') {
+  if (hosting_api_is_panel($site)) {
     return array('backups' => array(), 'next' => NULL);
   }
   $columns = array('bid', 'description', 'size', 'timestamp');

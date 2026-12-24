@@ -33,12 +33,20 @@ class HostingApiRefusal extends Exception {
   public $fields;
 
   /**
+   * How the thing stands now, where that is why the call is refused.
+   *
+   * @var array
+   */
+  public $current;
+
+  /**
    * Builds the refusal; without a message it says what the code always says.
    */
-  public function __construct($word, $message = '', $fields = array()) {
+  public function __construct($word, $message = '', $fields = array(), $current = array()) {
     $codes = hosting_api_codes();
     $this->word = $word;
     $this->fields = $fields;
+    $this->current = $current;
     parent::__construct($message === '' ? $codes[$word][1] : $message);
   }
 
@@ -61,7 +69,7 @@ function hosting_api_codes() {
     'changed' => array(409, 'This was changed in the meantime.'),
     'task_running' => array(409, 'A task is running on it.'),
     'already_waiting' => array(409, 'Such a task is waiting already.'),
-    'still_running' => array(409, 'The same request is still being worked on.'),
+    'still_running' => array(409, 'An earlier change is still being worked on. Send the same request again in a moment.'),
     'name_taken' => array(409, 'This name is taken.'),
     'request_key_reused' => array(409, 'This request key was used for another request.'),
     'invalid' => array(422, 'Some of the fields are not right.'),
@@ -86,16 +94,27 @@ function hosting_api_codes() {
  * - always: TRUE where it answers whatever the panel's state is.
  * - in maintenance: TRUE where it answers to everybody signed in while the
  *   panel is in maintenance mode.
+ * - write: the type of node it makes or changes. Such a call needs a request
+ *   key and goes through hosting_api_write(), one at a time for each such thing:
+ *   the node its path names or, without one, the person's account.
  */
 function hosting_api_routes() {
+  // What a site has. Which of them a person may set is for the site form.
+  $site = array(
+    'title', 'client', 'profile', 'platform', 'language', 'db_server',
+    'aliases', 'redirection', 'cron_interval', 'basic_auth', 'ssl', 'git',
+  );
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
     'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address'), 'open' => TRUE),
     'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
     'GET sites' => array('file' => 'read', 'callback' => 'hosting_api_read_sites', 'query' => array('after')),
+    'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'site'),
     'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site'),
+    'POST sites/%' => array('file' => 'site', 'callback' => 'hosting_api_site_edit', 'body' => array_merge(array('revision'), $site), 'write' => 'site'),
     'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after')),
+    'GET options/site' => array('file' => 'site', 'callback' => 'hosting_api_site_options', 'query' => array('profile', 'platform')),
     'GET tasks' => array('file' => 'read', 'callback' => 'hosting_api_read_tasks', 'query' => array('after', 'site')),
     'GET tasks/%' => array('file' => 'read', 'callback' => 'hosting_api_read_task'),
     'GET tasks/%/log' => array('file' => 'read', 'callback' => 'hosting_api_read_task_log', 'query' => array('after')),
@@ -109,7 +128,7 @@ function hosting_api_answer_call() {
   // Nothing of a call goes into a browser session, a message least of all.
   drupal_save_session(FALSE);
   try {
-    hosting_api_answer(200, array('ok' => TRUE, 'data' => hosting_api_call()));
+    hosting_api_answer(200, hosting_api_call());
   }
   catch (HostingApiRefusal $e) {
     $codes = hosting_api_codes();
@@ -117,6 +136,9 @@ function hosting_api_answer_call() {
     if ($e->fields) {
       // An object even when the only name is a number.
       $error['fields'] = (object) $e->fields;
+    }
+    if ($e->current) {
+      $error['current'] = $e->current;
     }
     hosting_api_answer($codes[$e->word][0], array('ok' => FALSE, 'error' => $error));
   }
@@ -131,27 +153,49 @@ function hosting_api_answer_call() {
 }
 
 /**
- * Answers "failed" with a number that finds the reason in the panel's log.
+ * Answers "failed" with a number that finds the reason.
+ *
+ * The reason is kept in a table of this module: BOA switches Drupal's logs off
+ * on its panels, and their PHP can write into no log of the server. The words
+ * of a database error can hold what was sent, so only its numbers are kept.
  */
 function hosting_api_answer_failed($e) {
   $reference = substr(bin2hex(drupal_random_bytes(8)), 0, 12);
+  $facts = array(
+    '%reference' => $reference,
+    '%class' => get_class($e),
+    '%message' => $e instanceof PDOException ? 'database error ' . implode(' ', array_slice((array) $e->errorInfo, 0, 2)) : $e->getMessage(),
+    '%line' => $e->getLine(),
+    '%file' => $e->getFile(),
+  );
+  for ($try = 0; $try < 2; $try++) {
+    try {
+      db_insert('hosting_api_failure')->fields(array(
+        'reference' => $reference,
+        'uid' => $GLOBALS['user']->uid,
+        'address' => substr($_SERVER['REQUEST_METHOD'] . ' ' . $_GET['q'], 0, 128),
+        'reason' => strtr('%class: %message (line %line of %file)', $facts),
+        'created' => REQUEST_TIME,
+      ))->execute();
+      break;
+    }
+    catch (Exception $ignored) {
+      // The connection may be what failed: once more on a new one. A database
+      // that takes no writes keeps no reason either.
+      Database::closeConnection();
+    }
+  }
   try {
-    watchdog('hosting_api', 'A call of the panel interface failed, reference %reference: %class: %message (line %line of %file).', array(
-      '%reference' => $reference,
-      '%class' => get_class($e),
-      '%message' => $e->getMessage(),
-      '%line' => $e->getLine(),
-      '%file' => $e->getFile(),
-    ), WATCHDOG_ERROR);
+    watchdog('hosting_api', 'A call of the panel interface failed, reference %reference: %class: %message (line %line of %file).', $facts, WATCHDOG_ERROR);
   }
   catch (Exception $ignored) {
-    // A database that takes no writes takes no log entry either.
+    // As above.
   }
   hosting_api_answer(500, array(
     'ok' => FALSE,
     'error' => array(
       'code' => 'failed',
-      'message' => 'Something went wrong. Reference for the log: ' . $reference . '.',
+      'message' => 'Something went wrong. Give this reference to the operator of the server: ' . $reference . '.',
       'reference' => $reference,
     ),
   ));
@@ -185,7 +229,7 @@ function hosting_api_answer($http, $answer) {
 }
 
 /**
- * Does what the call asks for and returns the data of its answer.
+ * Does what the call asks for and returns the answer.
  */
 function hosting_api_call() {
   // The caller first, before anything about the request is looked at.
@@ -198,10 +242,10 @@ function hosting_api_call() {
     hosting_api_refuse('bad_request', 'The interface takes no cookie of the panel.');
   }
 
-  list($route, $args) = hosting_api_find_route($_SERVER['REQUEST_METHOD'], $_GET['q']);
+  list($route, $args, $address) = hosting_api_find_route($_SERVER['REQUEST_METHOD'], $_GET['q']);
 
   // Whoever has not signed in is told so before the panel's state.
-  $request = array('args' => $args, 'token' => $token, 'sign_in' => NULL);
+  $request = array('address' => $address, 'args' => $args, 'token' => $token, 'sign_in' => NULL);
   if (empty($route['open'])) {
     $request['sign_in'] = hosting_api_resume_sign_in($token);
   }
@@ -213,14 +257,18 @@ function hosting_api_call() {
   $request['body'] = hosting_api_read_body(isset($route['body']) ? $route['body'] : array());
 
   module_load_include('inc', 'hosting_api', 'hosting_api.' . $route['file']);
-  return $route['callback']($request);
+  if (!empty($route['write'])) {
+    module_load_include('inc', 'hosting_api', 'hosting_api.write');
+    return hosting_api_write($route, $request);
+  }
+  return array('ok' => TRUE, 'data' => $route['callback']($request));
 }
 
 /**
  * Refuses the call.
  */
-function hosting_api_refuse($word, $message = '', $fields = array()) {
-  throw new HostingApiRefusal($word, $message, $fields);
+function hosting_api_refuse($word, $message = '', $fields = array(), $current = array()) {
+  throw new HostingApiRefusal($word, $message, $fields, $current);
 }
 
 /**
@@ -244,7 +292,7 @@ function hosting_api_check_caller() {
 }
 
 /**
- * The route of a call and the node numbers in its path.
+ * The route of a call, the node numbers in its path, and its address.
  */
 function hosting_api_find_route($method, $path) {
   if ($method !== 'GET' && $method !== 'POST') {
@@ -268,7 +316,7 @@ function hosting_api_find_route($method, $path) {
   $address = implode('/', $parts);
   $routes = hosting_api_routes();
   if (isset($routes[$method . ' ' . $address])) {
-    return array($routes[$method . ' ' . $address], $args);
+    return array($routes[$method . ' ' . $address], $args, $address);
   }
   $other = ($method === 'GET') ? 'POST' : 'GET';
   if (isset($routes[$other . ' ' . $address])) {
@@ -289,6 +337,8 @@ function hosting_api_read_query($known) {
       hosting_api_refuse('bad_request', 'The field ' . $name . ' takes one value.');
     }
   }
+  // The panel's site form reads "platform" there by itself.
+  $_GET = array('q' => $_GET['q']);
   return $query;
 }
 
@@ -334,6 +384,15 @@ function hosting_api_check_names($sent, $known) {
   if ($fields) {
     hosting_api_refuse('unknown_field', '', $fields);
   }
+}
+
+/**
+ * The code a change would be refused with now, or '' when it may go on.
+ */
+function hosting_api_write_refusal() {
+  $why = hosting_panel_write_refusal();
+  $words = array('moving' => 'panel_moving', 'maintenance' => 'maintenance', 'standby' => 'standby');
+  return $why === '' ? '' : $words[$why];
 }
 
 /**
