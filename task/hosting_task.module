@@ -291,6 +291,81 @@ function hosting_task_cancel_waiting($task, $message) {
 }
 
 /**
+ * Take a task, to run it now: the one place that marks a task as running.
+ *
+ * Its row is claimed as it was loaded, and the running revision saved, in one
+ * transaction: a cancel of the same moment comes first, and the task is not
+ * taken, or it waits for the end of this and finds the task running. Loaded,
+ * looked at and saved, a task ran that its person was told is cancelled.
+ *
+ * @param object $task
+ *   The task node as it was loaded: waiting, or as it ended for a forced run.
+ *   It is the running revision afterwards.
+ *
+ * @return bool
+ *   FALSE when it is no longer as it was loaded: cancelled, or another runner
+ *   has it.
+ */
+function hosting_task_take($task) {
+  $loaded = $task->vid;
+  $status = $task->task_status;
+  $transaction = db_transaction();
+  try {
+    // Asked for with its lock: an update to the status it has already would
+    // count no row, and that is how a runner that died leaves one.
+    $now = db_query('SELECT task_status FROM {hosting_task} WHERE vid = :vid FOR UPDATE', array(':vid' => $loaded))->fetchField();
+    $current = db_query('SELECT vid FROM {node} WHERE nid = :nid', array(':nid' => $task->nid))->fetchField();
+    if ($now === FALSE || $now != $status || $current != $loaded) {
+      return FALSE;
+    }
+    db_update('hosting_task')
+      ->fields(array('task_status' => HOSTING_TASK_PROCESSING))
+      ->condition('vid', $loaded)
+      ->execute();
+    $task->task_status = HOSTING_TASK_PROCESSING;
+    $task->revision = TRUE;
+    node_save($task);
+    hosting_task_record_runner($task);
+  }
+  catch (Exception $e) {
+    $transaction->rollback();
+    throw $e;
+  }
+  // The end of the transaction. The earlier revision keeps its own status, but
+  // not before whoever waits for its row has seen the other one.
+  unset($transaction);
+  try {
+    db_update('hosting_task')
+      ->fields(array('task_status' => $status))
+      ->condition('vid', $loaded)
+      ->execute();
+  }
+  catch (Exception $e) {
+    // Only the history of the task: no reason not to run it.
+    watchdog_exception('hosting_task', $e);
+  }
+  return TRUE;
+}
+
+/**
+ * Record this process as the runner of a task that is running.
+ *
+ * The final status is written only in the runner's shutdown handler, so one
+ * that dies without it leaves the row at PROCESSING forever; the dispatcher's
+ * reaper needs the PID to tell such an orphan from a genuinely running task.
+ * Guarded: the column arrives with update 7303, and this code can run against
+ * a not-yet-updated schema.
+ */
+function hosting_task_record_runner($task) {
+  if (db_field_exists('hosting_task', 'pid')) {
+    db_update('hosting_task')
+      ->fields(array('pid' => (int) getmypid()))
+      ->condition('vid', $task->vid)
+      ->execute();
+  }
+}
+
+/**
  * Access callback of the cancel link.
  *
  * @param $node object
