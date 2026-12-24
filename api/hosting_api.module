@@ -1,0 +1,197 @@
+<?php
+/**
+ * @file
+ * An interface to the panel for one other program on the same server.
+ *
+ * The program calls it over the loopback address and gets JSON. It proves
+ * itself with a key that the server's administrator (BOA, as root) puts into
+ * the environment of the panel's own PHP pool; without that key every call is
+ * refused. The person who uses the program signs in with their panel account
+ * and gets a token of their own, and each call then runs as that person: the
+ * module has no rules about sites or tasks, it asks the panel's.
+ *
+ * This file holds what every page of the panel loads. A call is answered by
+ * hosting_api.request.inc, which loads the rest.
+ */
+
+/**
+ * The version of what the interface offers, not of the panel.
+ */
+define('HOSTING_API_VERSION', '1.0');
+
+/**
+ * A sign-in ends this many seconds after its last call.
+ */
+define('HOSTING_API_IDLE', 1800);
+
+/**
+ * A sign-in ends this many seconds after it began, whatever happens.
+ */
+define('HOSTING_API_TOTAL', 43200);
+
+/**
+ * Implements hook_permission().
+ *
+ * It starts with no role, see hosting_api_modules_installed().
+ */
+function hosting_api_permission() {
+  return array(
+    'use the panel interface' => array(
+      'title' => t('use the panel interface'),
+      'description' => t('Sign in through a program on this server that shows the panel in its own way. It gives no right the account does not have in the panel.'),
+    ),
+  );
+}
+
+/**
+ * Implements hook_module_implements_alter().
+ *
+ * hook_modules_installed() of this module goes last, after the one by which
+ * Drupal gives every permission of a new module to the administrator role.
+ * hook_menu_site_status_alter() goes right after Hosting's, which closes the
+ * panel, and before User's, which signs a person's browser out of a closed
+ * panel and sends it elsewhere.
+ */
+function hosting_api_module_implements_alter(&$implementations, $hook) {
+  if (!isset($implementations['hosting_api'])) {
+    return;
+  }
+  $own = array('hosting_api' => $implementations['hosting_api']);
+  if ($hook == 'modules_installed') {
+    unset($implementations['hosting_api']);
+    $implementations += $own;
+  }
+  elseif ($hook == 'menu_site_status_alter') {
+    $first = array_intersect_key($implementations, array('hosting' => 1));
+    $implementations = $first + $own + $implementations;
+  }
+}
+
+/**
+ * Implements hook_modules_installed().
+ *
+ * Only at the install of this module, so a role that was given the permission
+ * keeps it when the feature is switched off and on.
+ */
+function hosting_api_modules_installed($modules) {
+  if (in_array('hosting_api', $modules)) {
+    foreach (array_keys(user_roles()) as $rid) {
+      user_role_revoke_permissions($rid, array_keys(hosting_api_permission()));
+    }
+  }
+}
+
+/**
+ * Implements hook_menu().
+ *
+ * One item for every address below it. Access is always given and the module
+ * refuses by itself: Drupal's own "access denied" is a page for a browser, and
+ * its page cache would keep it for the next caller.
+ */
+function hosting_api_menu() {
+  $items['aegir-api'] = array(
+    'title' => 'Panel interface',
+    'page callback' => 'hosting_api_page',
+    'access callback' => TRUE,
+    'type' => MENU_CALLBACK,
+  );
+  return $items;
+}
+
+/**
+ * Whether a path belongs to the interface.
+ *
+ * Wider than the menu item, which the database matches without regard to case
+ * or to a space at the end: too wide costs a page its cache, too narrow would
+ * let an answer into it.
+ */
+function hosting_api_owns_path($path) {
+  return stripos((string) $path, 'aegir-api') !== FALSE;
+}
+
+/**
+ * Implements hook_init().
+ *
+ * No answer below aegir-api is ever kept for another caller, whoever makes
+ * it: this module, Drupal for an unknown address, or the offline page.
+ */
+function hosting_api_init() {
+  hosting_api_box_key();
+  if (isset($_GET['q']) && hosting_api_owns_path($_GET['q'])) {
+    hosting_api_no_cache();
+  }
+}
+
+/**
+ * Keep this answer out of Drupal's page cache and the web server's.
+ */
+function hosting_api_no_cache() {
+  drupal_page_is_cacheable(FALSE);
+  drupal_add_http_header('X-Accel-Expires', '0');
+  drupal_add_http_header('Cache-Control', 'no-store');
+}
+
+/**
+ * Implements hook_menu_site_status_alter().
+ *
+ * While the panel is offline the interface still answers, and says why it
+ * does nothing. It lets in no more people than the panel's pages do.
+ */
+function hosting_api_menu_site_status_alter(&$menu_site_status, $path) {
+  if ($menu_site_status == MENU_SITE_OFFLINE && preg_match('#^aegir-api(/|$)#', $path)) {
+    $menu_site_status = MENU_SITE_ONLINE;
+  }
+}
+
+/**
+ * The key of this server for this panel, or '' when there is none.
+ *
+ * Root gives it to the panel's own PHP pool. It is in no table and no file the
+ * panel can read, so a copy of the panel elsewhere has another key or none.
+ * It leaves the environment as soon as it is read, so that no page that lists
+ * the environment shows it.
+ */
+function hosting_api_box_key() {
+  static $key = NULL;
+  if ($key === NULL) {
+    $name = 'AEGIR_PANEL_API_KEY';
+    $value = getenv($name);
+    $key = (is_string($value) && preg_match('/^[0-9a-f]{64}$/D', $value)) ? $value : '';
+    if ($value !== FALSE && function_exists('putenv')) {
+      putenv($name);
+    }
+    unset($_SERVER[$name], $_ENV[$name]);
+  }
+  return $key;
+}
+
+/**
+ * Page callback for every address of the interface.
+ */
+function hosting_api_page() {
+  hosting_api_no_cache();
+  module_load_include('inc', 'hosting_api', 'hosting_api.request');
+  hosting_api_answer_call();
+}
+
+/**
+ * Implements hook_cron().
+ *
+ * Ended sign-ins go. Of a request, the answer is kept for a day and the record
+ * of who asked for what for 90 days.
+ */
+function hosting_api_cron() {
+  db_delete('hosting_api_token')
+    ->condition(db_or()
+      ->condition('created', REQUEST_TIME - HOSTING_API_TOTAL, '<=')
+      ->condition('used', REQUEST_TIME - HOSTING_API_IDLE, '<='))
+    ->execute();
+  db_update('hosting_api_request')
+    ->fields(array('answer' => NULL))
+    ->condition('created', REQUEST_TIME - 86400, '<')
+    ->isNotNull('answer')
+    ->execute();
+  db_delete('hosting_api_request')
+    ->condition('created', REQUEST_TIME - 90 * 86400, '<')
+    ->execute();
+}
