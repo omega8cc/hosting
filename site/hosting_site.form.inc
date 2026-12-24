@@ -112,6 +112,34 @@ function hosting_site_platform_is_open($platform, $account) {
 }
 
 /**
+ * The platforms of a list an account may put a site on, in their order.
+ *
+ * What hosting_site_platform_is_open() says of each, asked for all at once.
+ */
+function hosting_site_open_platforms($nids, $account) {
+  if (!$nids) {
+    return array();
+  }
+  $enabled = db_query("SELECT n.nid FROM {node} n INNER JOIN {hosting_platform} p ON p.vid = n.vid WHERE n.nid IN (:nids) AND n.type = 'platform' AND p.status = :status", array(
+    ':nids' => $nids,
+    ':status' => HOSTING_PLATFORM_ENABLED,
+  ))->fetchAllAssoc('nid');
+  $clients = array();
+  if (hosting_feature('client') && $account->uid != 1) {
+    foreach (db_query('SELECT pid, cid FROM {hosting_platform_client_access} WHERE pid IN (:nids)', array(':nids' => $nids)) as $row) {
+      $clients[$row->pid][] = $row->cid;
+    }
+  }
+  $open = array();
+  foreach ($nids as $nid) {
+    if (isset($enabled[$nid]) && (!isset($clients[$nid]) || array_intersect(array_keys($account->client_id), $clients[$nid]))) {
+      $open[] = $nid;
+    }
+  }
+  return $open;
+}
+
+/**
  * Pass in a site node and return an array of valid options for it's fields.
  *
  * Modules can define the hook_hosting_site_options_alter function to modify
@@ -155,48 +183,35 @@ function hosting_site_available_options($node, $platform = NULL) {
       $profiles = array();
     }
   }
-  foreach (is_null($platform) ? $profiles : array() as $id => $name) {
-
-    // Trim down the list of profiles to those that are available and the user has access to
-    // XXX This hack (next 22 lines) hides profiles that can't be accessed
-    // Eventually we should lighten up the content of this callback.
-    $result = db_query("SELECT l.nid
-                        FROM {hosting_package_instance} i
-                        JOIN {hosting_package} p
-                        ON p.nid = i.package_id
-                        JOIN {hosting_platform} l
-                        ON l.nid = i.rid
-                        WHERE i.package_id = :package_id
-                        AND p.package_type = :package_type
-                        AND i.platform IN (0, i.rid)
-                        AND l.status = :status;",
-                        array(
-                          ':package_id' => $id,
-                          ':package_type' => 'profile',
-                          ':status' => HOSTING_PLATFORM_ENABLED,
-                        )
-                      );
-    $allowed_plats = _hosting_get_allowed_platforms($user->uid);
-    $access_check = FALSE;
-
-    foreach ($result as $row) {
-      if (array_key_exists($row->nid, $allowed_plats)) {
-        $access_check = TRUE;
-      }
-      // Open access if no platform access has been set.
-      // @todo move this into _hosting_get_allowed_platforms
-      // @todo confirm this logic.
-      elseif (!$unrestricted = db_query("SELECT cid
-                                         FROM {hosting_platform_client_access}
-                                         WHERE pid = :pid LIMIT 1",
-                                         array(':pid' => $row->nid)
-                                       )->fetchField()) {
-        $access_check = TRUE;
+  // Those with an enabled platform that is open to every client or to one of
+  // the user's.
+  if (is_null($platform) && $profiles) {
+    $rows = db_query("SELECT i.package_id, l.nid, a.pid
+                      FROM {hosting_package_instance} i
+                      JOIN {hosting_package} p
+                      ON p.nid = i.package_id
+                      JOIN {hosting_platform} l
+                      ON l.nid = i.rid
+                      LEFT JOIN {hosting_platform_client_access} a
+                      ON a.pid = l.nid
+                      WHERE i.package_id IN (:profiles)
+                      AND p.package_type = :package_type
+                      AND i.platform IN (0, i.rid)
+                      AND l.status = :status",
+                      array(
+                        ':profiles' => array_keys($profiles),
+                        ':package_type' => 'profile',
+                        ':status' => HOSTING_PLATFORM_ENABLED,
+                      )
+                    );
+    $allowed = _hosting_get_allowed_platforms($user->uid);
+    $usable = array();
+    foreach ($rows as $row) {
+      if (is_null($row->pid) || isset($allowed[$row->nid])) {
+        $usable[$row->package_id] = TRUE;
       }
     }
-    if (!$access_check) {
-      unset($profiles[$id]);
-    }
+    $profiles = array_intersect_key($profiles, $usable);
   }
   reset($profiles);
   $return['profile'] = array_keys($profiles);
@@ -210,17 +225,8 @@ function hosting_site_available_options($node, $platform = NULL) {
 
   // Filter the available platforms based on which clients the user has access to.
   if (is_null($platform)) {
-    $options = array();
     $platforms = hosting_get_profile_platforms($node->profile, isset($node->check_profile_migrations) ? $node->check_profile_migrations : FALSE);
-    if (count($platforms)) {
-      foreach ($platforms as $nid => $title) {
-        if (hosting_site_platform_is_open(node_load($nid), $user)) {
-          $options[] = $nid;
-        }
-      }
-
-      $return['platform'] = $options;
-    }
+    $return['platform'] = hosting_site_open_platforms(array_keys($platforms), $user);
   }
 
   if (!isset($node->platform) || !in_array($node->platform, $return['platform'])) {
@@ -260,11 +266,19 @@ function hosting_site_form($node, &$form_state) {
     '#weight' => -10,
   ));
 
+  // A site that is there shows its choices as text: no list is read for it.
+  $new = !isset($node->nid);
+
   // Install profiles.
-  $profiles = hosting_get_profiles();
-  foreach ($profiles as $id => $name) {
-    $profile = hosting_package_instance_load(array('p.nid' => $id));
-    $profiles[$id] = theme('hosting_site_profile', array('profile' => $profile, 'html' => TRUE));
+  $profiles = $new ? hosting_get_profiles() : array();
+  if ($profiles) {
+    $shown = array();
+    foreach (hosting_package_instances_load(array('p.nid' => array_keys($profiles), 'languages' => FALSE)) as $profile) {
+      if (!isset($shown[$profile->package_id])) {
+        $shown[$profile->package_id] = theme('hosting_site_profile', array('profile' => $profile, 'html' => TRUE));
+      }
+    }
+    $profiles = array_replace($profiles, $shown);
   }
   natcasesort($profiles);
   reset($profiles);
@@ -298,10 +312,10 @@ function hosting_site_form($node, &$form_state) {
   }
 
   // Load platforms for the selected profile.
-  $platforms = hosting_get_profile_platforms($selected_profile);
+  $platforms = $new ? hosting_get_profile_platforms($selected_profile) : array();
 
   $q = drupal_get_query_parameters();
-  if (isset($q['platform']) && is_numeric($q['platform'])) {
+  if ($new && isset($q['platform']) && is_numeric($q['platform'])) {
     $default_platform = $q['platform'];
 
     // Since platform is predetermined, limit the options based on the selected platform.
@@ -354,7 +368,7 @@ function hosting_site_form($node, &$form_state) {
   else {
     $selected_platform = NULL;
   }
-  $languages = hosting_get_profile_languages($selected_profile, $selected_platform);
+  $languages = $new ? hosting_get_profile_languages($selected_profile, $selected_platform) : array();
   _hosting_site_field($form, $node, 'site_language', array(
     '#type' => ((count($languages) > 10) ? 'select' : 'radios'),
     '#title' => t('Language'),
@@ -370,7 +384,7 @@ function hosting_site_form($node, &$form_state) {
     '#title' => t('Database server'),
     '#required' => TRUE,
     '#description' => t('The database server the site will use to host its content.'),
-    '#options' => hosting_get_servers('db'),
+    '#options' => $new ? hosting_get_servers('db') : array(),
     '#default_value' => isset($node->db_server) ? $node->db_server : HOSTING_DEFAULT_DB_SERVER,
   ), '_hosting_node_link');
 
@@ -403,7 +417,8 @@ function hosting_site_language_callback($form, &$form_state) {
  * Implements hook_validate().
  */
 function hosting_site_validate($node, &$form) {
-  $valid_options = hosting_site_available_options($node);
+  // Only a new site chooses its profile, platform and language.
+  $valid_options = isset($node->nid) ? array() : hosting_site_available_options($node);
 
   // Domain names are case-insensitive, set to lower case.
   $url = hosting_site_get_domain($node->title);
@@ -445,17 +460,17 @@ function hosting_site_validate($node, &$form) {
     }
   }
 
-  if (!in_array($node->profile, $valid_options['profile']) && !isset($node->nid)) {
+  if (!isset($node->nid) && !in_array($node->profile, $valid_options['profile'])) {
     form_set_error('profile', t('Please choose a valid profile'));
   }
 
-  if (!in_array($node->platform, $valid_options['platform']) && !isset($node->nid)) {
+  if (!isset($node->nid) && !in_array($node->platform, $valid_options['platform'])) {
     form_set_error('platform', t('Please choose a valid platform'));
   }
 
   // Check that we are selecting a valid language for this profile,
   // but only when a new site is created.
-  if (!in_array($node->site_language, $valid_options['site_language']) && empty($node->nid)) {
+  if (!isset($node->nid) && !in_array($node->site_language, $valid_options['site_language'])) {
     form_set_error('site_language', t('Please fill in a valid language'));
   }
 
