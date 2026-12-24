@@ -259,9 +259,13 @@ function hosting_quota_check($client, $resource, $start = NULL, $end = NULL) {
  * @see http://drupal.org/node/1354
  */
 function hosting_quota_get_all_info($client, $start = NULL, $end = NULL) {
-  static $quota_info;
+  static $all_info = array();
 
-  if (!isset($quota_info)) {
+  $key = $client . ' ' . $start . ' ' . $end;
+  if (!isset($all_info[$key])) {
+    // Set first: counting a client's sites loads that client, which asks here
+    // again.
+    $all_info[$key] = array();
     $quota_info = array();
     // Set up some default dates for the last month if necessary
     if (!$start || !$end) {
@@ -291,9 +295,10 @@ function hosting_quota_get_all_info($client, $start = NULL, $end = NULL) {
       $quota_info[$resource_name]['rendered limit'] = hosting_quota_resource_render($resource, $quota_info[$resource_name]['limit']);
     }
 
+    $all_info[$key] = $quota_info;
   }
 
-  return $quota_info;
+  return $all_info[$key];
 }
 
 /**

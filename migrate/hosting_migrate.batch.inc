@@ -236,9 +236,7 @@ function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
   // (a Grav or Textpattern site, where the backend refuses the task) fails
   // the evaluation here, so the batch never queues a task that can only
   // fail. The per-site dialog consults the same callback through the menu.
-  $site_tasks = hosting_available_tasks('site');
-  $access_callback = !empty($site_tasks['migrate']['access callback']) ? $site_tasks['migrate']['access callback'] : 'hosting_task_menu_access';
-  if (function_exists($access_callback) && !$access_callback($site, 'migrate')) {
+  if (!hosting_task_type_access($site, 'migrate')) {
     $batch['form_state']['storage']['status'][$site->nid] = array(
       'error' => 1,
       'missing' => 0,

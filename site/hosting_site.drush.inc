@@ -113,17 +113,28 @@ function drush_hosting_site_pre_hosting_task($task) {
   $task = &drush_get_context('HOSTING_TASK');
 
   if ($task->task_type == 'restore') {
+    if (!hosting_site_task_backups_are_own($task->rid, 'restore', $task->task_args)) {
+      return drush_set_error('HOSTING_BACKUP_NOT_OF_SITE', dt('The backup this task names is not a backup of this site: nothing was restored.'));
+    }
     $backup = hosting_site_get_backup($task->task_args['bid']);
     $task->args[1] = $backup['filename'];
   }
 
   if ($task->task_type == 'backup-delete') {
-    foreach ($task->task_args as $bid => $filename) {
-      if ($filename !== '0') {
-        $backups[] = $filename;
+    $named = array_filter($task->task_args);
+    $own = hosting_site_own_backups($task->rid, $named);
+    foreach (array_diff_key($named, $own) as $bid => $filename) {
+      if (hosting_site_get_backup($bid)) {
+        return drush_set_error('HOSTING_BACKUP_NOT_OF_SITE', dt('Backup @bid is not recorded as that file of this site: nothing was deleted.', array('@bid' => $bid)));
+      }
+      drush_log(dt('Backup @bid is not recorded any more: skipped.', array('@bid' => $bid)), 'notice');
+      // An earlier task deleted it: with its file gone as well there is
+      // nothing left to remove, and this task ends well.
+      if (!file_exists($filename) && !is_link($filename)) {
+        $own[$bid] = $filename;
       }
     }
-    $task->args[1] = implode(',', $backups);
+    $task->args[1] = implode(',', $own);
   }
 
   if ($task->task_type == 'leftover_purge') {
@@ -509,10 +520,8 @@ function hosting_site_post_hosting_login_reset_task($task, $data) {
  */
 function hosting_site_post_hosting_backup_delete_task($task, $data) {
   if ($task->ref->type == 'site') {
-    foreach ($task->task_args as $bid => $filename) {
-      if ($filename !== '0') {
-        hosting_site_delete_backup($bid);
-      }
+    foreach (array_keys(hosting_site_own_backups($task->rid, $task->task_args)) as $bid) {
+      hosting_site_delete_backup($bid);
     }
   }
 }

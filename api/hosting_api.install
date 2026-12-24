@@ -1,0 +1,157 @@
+<?php
+/**
+ * @file
+ * Install, enable and disable hooks for hosting_api.
+ *
+ * No table name here starts with "cache": such tables are emptied nightly.
+ */
+
+/**
+ * Implements hook_schema().
+ */
+function hosting_api_schema() {
+  $schema['hosting_api_token'] = array(
+    'description' => 'Who is signed in through the panel interface.',
+    'fields' => array(
+      'tid' => array(
+        'description' => 'The number of the sign-in.',
+        'type' => 'serial',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'token_hash' => array(
+        'description' => 'The token, hashed with the key of this server: the row opens nothing anywhere else, and the token cannot be read from it.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+      ),
+      'uid' => array(
+        'description' => 'The panel account.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'fingerprint' => array(
+        'description' => 'The account\'s stored password hash at the sign-in, hashed with the key of this server: another password ends the sign-in.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+      ),
+      'created' => array(
+        'description' => 'When the person signed in.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'used' => array(
+        'description' => 'The last call, to the minute.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+    ),
+    'primary key' => array('tid'),
+    'unique keys' => array(
+      'token_hash' => array('token_hash'),
+    ),
+    'indexes' => array(
+      'uid' => array('uid'),
+    ),
+  );
+  $schema['hosting_api_request'] = array(
+    'description' => 'What was asked for through the panel interface: one row for each change, so that the same request sent twice is done once.',
+    'fields' => array(
+      'rid' => array(
+        'description' => 'The number of the request.',
+        'type' => 'serial',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'uid' => array(
+        'description' => 'The panel account that asked.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'request_key' => array(
+        'description' => 'The caller\'s own name for the request.',
+        'type' => 'char',
+        'length' => 36,
+        'not null' => TRUE,
+      ),
+      'body_hash' => array(
+        'description' => 'The SHA-256 sum of what was sent; the body itself is not kept.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+      ),
+      'operation' => array(
+        'description' => 'What was asked for.',
+        'type' => 'varchar',
+        'length' => 64,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'object' => array(
+        'description' => 'The node it was asked for, 0 while there is none.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'task' => array(
+        'description' => 'The task node it led to, 0 for none.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'http_code' => array(
+        'description' => 'The HTTP code of the answer.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'answer' => array(
+        'description' => 'The answer as sent, kept for a day.',
+        'type' => 'text',
+        'size' => 'big',
+        'not null' => FALSE,
+      ),
+      'created' => array(
+        'description' => 'When it was asked.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+    ),
+    'primary key' => array('rid'),
+    'unique keys' => array(
+      'uid_request_key' => array('uid', 'request_key'),
+    ),
+    'indexes' => array(
+      'created' => array('created'),
+    ),
+  );
+  return $schema;
+}
+
+/**
+ * Implements hook_enable().
+ *
+ * Drupal keeps the "page not found" it gave for an address of this module
+ * while the module was off, and would go on serving it.
+ */
+function hosting_api_enable() {
+  cache_clear_all('*', 'cache_page', TRUE);
+}
+
+/**
+ * Implements hook_disable().
+ *
+ * Nobody is signed in when the module is enabled again.
+ */
+function hosting_api_disable() {
+  db_delete('hosting_api_token')->execute();
+}

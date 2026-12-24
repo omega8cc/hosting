@@ -59,7 +59,7 @@ function hosting_ssl_site_form(&$form, &$form_state, $form_id) {
       '#type' => 'radios',
       '#title' => t('Encryption key'),
       '#description' => t("Choose an existing SSL certificate. If you do not wish to use any of your existing certificates, you may choose to generate a new one."),
-      '#options' => hosting_ssl_get_keys(NULL, TRUE),
+      '#options' => hosting_ssl_get_site_keys($node),
       '#required' => TRUE,
       '#default_value' => (isset($node->ssl_key) && $node->ssl_key > 0) ? $node->ssl_key : HOSTING_SSL_CUSTOM_KEY,
       '#access' => user_access('create ssl certificate'),
@@ -103,7 +103,7 @@ function hosting_ssl_hosting_site_options_alter(&$return, $node) {
   //if (isset($node->ssl_enabled)) {
   if (isset($node->ssl_enabled) && $node->ssl_enabled) {
 
-    $keys = hosting_ssl_get_keys($node->client, TRUE);
+    $keys = hosting_ssl_get_site_keys($node);
 
     // Return the list of valid keys, including the special 'new key' option.
     $return['ssl_key'] = array_keys($keys);
@@ -246,6 +246,11 @@ function hosting_ssl_nodeapi_site_validate($node, &$form) {
         if ($key == HOSTING_SSL_CUSTOM_KEY) {
           form_set_error('ssl_key_new', t("This encryption key value is reserved for internal use, please choose another"));
         }
+
+        $client = empty($node->client) ? FALSE : hosting_get_client($node->client);
+        if ($client && hosting_ssl_key_is_taken($key, $client->nid, isset($node->nid) ? $node->nid : 0)) {
+          form_set_error('ssl_key_new', t("The encryption key %key belongs to a site of another client, please choose another", array('%key' => $key)));
+        }
       }
     }
     else {
@@ -351,6 +356,9 @@ function hosting_ssl_nodeapi_site_delete_revision($node) {
 
 /**
  * Store the SSL Cert key in the database.
+ *
+ * A certificate a live site of another client uses is never taken over: the
+ * site keeps the key it has, or none.
  */
 function hosting_ssl_save_key($node) {
   if (empty($node->ssl_enabled)) {
@@ -358,9 +366,20 @@ function hosting_ssl_save_key($node) {
   }
 
   $client = hosting_get_client($node->client);
+  $nid = isset($node->nid) ? $node->nid : 0;
 
   if ($node->ssl_key == HOSTING_SSL_CUSTOM_KEY && !empty($node->ssl_key_new)) {
     $ssl_key = $node->ssl_key_new;
+    if ($client && hosting_ssl_key_is_taken($ssl_key, $client->nid, $nid)) {
+      $args = array('%key' => $ssl_key, '%site' => $node->title);
+      watchdog('hosting_ssl', 'The encryption key %key was not given to %site: it belongs to a site of another client.', $args, WATCHDOG_WARNING);
+      drupal_set_message(t('The encryption key %key was not given to %site: it belongs to a site of another client.', $args), 'error');
+      $node->ssl_key = hosting_ssl_get_site_key($nid);
+      if (!$node->ssl_key) {
+        $node->ssl_enabled = HOSTING_SSL_DISABLED;
+      }
+      return $node->ssl_key;
+    }
     $result = db_query("SELECT * FROM {hosting_ssl_cert} WHERE ssl_key = :ssl_key", array(':ssl_key' => $ssl_key));
     if ($obj = $result->fetch()) {
       // update
@@ -383,8 +402,85 @@ function hosting_ssl_save_key($node) {
       $node->ssl_key = $obj->cid;
     }
   }
+  elseif ($client && is_numeric($node->ssl_key) && isset($node->original->client) && $node->original->client != $client->nid) {
+    // A site that goes to another client takes its certificate along, unless
+    // somebody else's site uses it as well.
+    $obj = db_query("SELECT * FROM {hosting_ssl_cert} WHERE cid = :cid AND client = :client", array(':cid' => $node->ssl_key, ':client' => $node->original->client))->fetch();
+    if ($obj && !hosting_ssl_key_is_taken($obj->ssl_key, $client->nid, $nid)) {
+      $obj->client = $client->nid;
+      drupal_write_record("hosting_ssl_cert", $obj, 'cid');
+    }
+  }
 
   return $node->ssl_key;
+}
+
+/**
+ * Whether a certificate name belongs to a live site of another client.
+ *
+ * It does when such a site uses the certificate, or has that domain name: a
+ * certificate named after a site is the one its HTTPS is set up with. A
+ * record that no live site uses belongs to nobody.
+ *
+ * @param string $ssl_key
+ *   The name of the certificate.
+ * @param int $client
+ *   The nid of the client that wants it.
+ * @param int $site_nid
+ *   The site it is for, never counted itself.
+ *
+ * @return bool
+ */
+function hosting_ssl_key_is_taken($ssl_key, $client, $site_nid = 0) {
+  $args = array(
+    ':key' => $ssl_key,
+    ':deleted' => HOSTING_SITE_DELETED,
+    ':client' => $client,
+    ':nid' => $site_nid,
+  );
+  $used = db_query_range("SELECT s.nid
+                            FROM {hosting_ssl_cert} c
+                      INNER JOIN {hosting_ssl_site} x ON x.ssl_key = c.cid
+                      INNER JOIN {node} n ON n.vid = x.vid
+                      INNER JOIN {hosting_site} s ON s.vid = x.vid
+                           WHERE c.ssl_key = :key
+                             AND x.ssl_enabled <> :disabled
+                             AND s.status <> :deleted
+                             AND s.client <> :client
+                             AND s.nid <> :nid", 0, 1, $args + array(':disabled' => HOSTING_SSL_DISABLED))->fetchField();
+  if ($used) {
+    return TRUE;
+  }
+  return (bool) db_query_range("SELECT s.nid
+                                  FROM {node} n
+                            INNER JOIN {hosting_site} s ON s.vid = n.vid
+                                 WHERE n.type = 'site'
+                                   AND n.title = :key
+                                   AND s.status <> :deleted
+                                   AND s.client <> :client
+                                   AND s.nid <> :nid", 0, 1, $args)->fetchField();
+}
+
+/**
+ * The certificate a site has now, 0 for none.
+ */
+function hosting_ssl_get_site_key($site_nid) {
+  return $site_nid ? (int) db_query("SELECT x.ssl_key FROM {node} n INNER JOIN {hosting_ssl_site} x ON x.vid = n.vid WHERE n.nid = :nid", array(':nid' => $site_nid))->fetchField() : 0;
+}
+
+/**
+ * The certificates to choose from for a site.
+ *
+ * Those of its client, the one it has now, and the special 'generate new key'
+ * value.
+ */
+function hosting_ssl_get_site_keys($node) {
+  $keys = hosting_ssl_get_keys(empty($node->client) ? 0 : $node->client, TRUE);
+  $current = hosting_ssl_get_site_key(empty($node->nid) ? 0 : $node->nid);
+  if ($current && !isset($keys[$current]) && ($name = hosting_ssl_get_key($current))) {
+    $keys[$current] = $name;
+  }
+  return $keys;
 }
 
 /**
@@ -409,10 +505,12 @@ function hosting_ssl_get_keys($client = NULL, $ask_custom = FALSE) {
 
   if (!is_null($client)) {
     $client = hosting_get_client($client);
-    if ($client) {
-      $query .= " WHERE client = :client";
-      $args[':client'] = $client->nid;
+    if (!$client) {
+      // Nobody's certificates, never everybody's.
+      return $keys;
     }
+    $query .= " WHERE client = :client";
+    $args[':client'] = $client->nid;
   }
   $result = db_query($query, $args);
 

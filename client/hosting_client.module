@@ -140,24 +140,131 @@ function hosting_client_node_access($node, $op, $account) {
 /**
  * Get a client by name or nid.
  *
- * @param int|object $client
+ * A number is the nid of a client, never of any other node; a number that is
+ * no client's nid can still be a client's title.
+ *
+ * @param int|string $client
  *   Either the nid or the client title
  *
  * @return bool|object
  *   The client node object of FALSE.
  */
 function hosting_get_client($client) {
-  if (is_numeric($client)) {
-    // @todo: confirm that we validate against numeric client names.
-    return node_load($client);
+  // Before PHP 8 an empty value is equal to any title in the entity cache.
+  if (!$client) {
+    return FALSE;
   }
-  else {
-    if ($nodes = entity_load('node', FALSE, array('type' => 'client', 'title' => $client))) {
-      return array_shift($nodes);
+  if (is_int($client) || (is_string($client) && ctype_digit($client))) {
+    $node = node_load($client);
+    if ($node && $node->type == 'client') {
+      return $node;
     }
-    else {
+  }
+  if ($nodes = entity_load('node', FALSE, array('type' => 'client', 'title' => $client))) {
+    return array_shift($nodes);
+  }
+  return FALSE;
+}
+
+/**
+ * Find the client an account means when it names one for a site.
+ *
+ * The one rule for whoever names a site's client, the site form or any other
+ * caller. With "administer clients" that is any client; without it, a client
+ * the account belongs to or the one the site has now. An account that belongs
+ * to no client has the default one, unless the panel asks for its own.
+ *
+ * @param int|string $value
+ *   The title or the nid of a client. An integer is only ever a nid.
+ * @param int $site_nid
+ *   The nid of the site, when it exists already.
+ * @param object $account
+ *   The account that names the client, the current user by default.
+ *
+ * @return bool|object
+ *   The client node, or FALSE: there is no such client, or it is not one for
+ *   this account to name. Answer both the same way.
+ *
+ * @see hosting_client_site_refusal()
+ */
+function hosting_client_for_site($value, $site_nid = NULL, $account = NULL) {
+  if (!isset($account)) {
+    $account = $GLOBALS['user'];
+  }
+
+  $stored = $site_nid ? db_query("SELECT s.client FROM {node} n INNER JOIN {hosting_site} s ON s.vid = n.vid WHERE n.nid = :nid", array(':nid' => $site_nid))->fetchField() : 0;
+  // Two clients may have one title: then it means the one the site has.
+  if ($stored && !is_int($value) && ($client = node_load($stored)) && $client->type == 'client' && $client->title === (string) $value) {
+    return $client;
+  }
+
+  if (user_access('administer clients', $account)) {
+    return _hosting_client_among($value);
+  }
+
+  $own = array_keys(hosting_get_client_from_user($account->uid));
+  if (!$own && !variable_get('hosting_client_require_client_to_create_site', FALSE)) {
+    $own = array(HOSTING_DEFAULT_CLIENT);
+  }
+  if ($stored) {
+    $own[] = $stored;
+  }
+  return $own ? _hosting_client_among($value, $own) : FALSE;
+}
+
+/**
+ * Find a client by its title, then by its nid, among some or all of them.
+ */
+function _hosting_client_among($value, $nids = NULL) {
+  if (!is_int($value)) {
+    $query = db_select('node', 'n')
+      ->fields('n', array('nid'))
+      ->condition('n.type', 'client')
+      ->condition('n.title', (string) $value)
+      ->orderBy('n.nid')
+      ->range(0, 1);
+    if (isset($nids)) {
+      $query->condition('n.nid', $nids);
+    }
+    if ($nid = $query->execute()->fetchField()) {
+      return node_load($nid);
+    }
+    if (!ctype_digit((string) $value)) {
       return FALSE;
     }
+  }
+  if (isset($nids) && !in_array((int) $value, array_map('intval', $nids), TRUE)) {
+    return FALSE;
+  }
+  $node = node_load((int) $value);
+  return ($node && $node->type == 'client') ? $node : FALSE;
+}
+
+/**
+ * What an account is told when it may not name a client for a site.
+ *
+ * The same words whether that client exists or not.
+ */
+function hosting_client_site_refusal() {
+  return user_access('administer clients') ? t('Please fill in a valid client') : t('Please fill in a valid client: one your account belongs to.');
+}
+
+/**
+ * Element validator of the site form's client field.
+ *
+ * Puts the client's nid in the form's values, so what was checked here is
+ * what the site is saved with.
+ */
+function hosting_client_site_element_validate($element, &$form_state) {
+  if (!strlen((string) $element['#value'])) {
+    return;
+  }
+  $client = hosting_client_for_site($element['#value'], $element['#hosting_site_nid']);
+  if ($client) {
+    form_set_value($element, (int) $client->nid, $form_state);
+  }
+  else {
+    form_error($element, hosting_client_site_refusal());
   }
 }
 
@@ -403,7 +510,8 @@ function hosting_client_form_site_node_form_alter(&$form, &$form_state, $form_id
     '#description' => t('The client to whom this site belongs.') . ' ' . $add_client_text,
     '#autocomplete_path' => 'hosting_client/autocomplete/client',
   ), 'filter_xss', $editable);
-
+  $form['client']['#hosting_site_nid'] = isset($node->nid) ? $node->nid : NULL;
+  $form['client']['#element_validate'] = array('hosting_client_site_element_validate');
 }
 
 /**
@@ -924,8 +1032,9 @@ function _hosting_client_site_default($node) {
     $current_client_id = HOSTING_DEFAULT_CLIENT;
   }
 
-  // Allow admins to override.
-  if (isset($node->client) && $node->client && user_access('administer clients')) {
+  // An existing site keeps the client it has, whoever edits it; admins can
+  // preset the client of a new one.
+  if (!empty($node->client) && (!empty($node->nid) || user_access('administer clients'))) {
     $current_client_id = $node->client;
   }
 

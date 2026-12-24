@@ -142,9 +142,10 @@ function hosting_features_form($form, &$form_state) {
       }
     }
 
-    // Disable checkbox for required features.
+    // Disable checkbox for required features. One whose module is off is not
+    // part of this panel: it shows as off, and saving leaves it so.
     $locked = FALSE;
-    if ($info['status'] == HOSTING_FEATURE_REQUIRED) {
+    if (hosting_feature($feature) == HOSTING_FEATURE_REQUIRED) {
       $locked = TRUE;
     }
     elseif (isset($required_by) && $required_by) {
@@ -157,7 +158,7 @@ function hosting_features_form($form, &$form_state) {
       '#type' => 'checkbox',
       '#title' => check_plain($info['title']),
       '#description' => $description,
-      '#default_value' => $info['status'] == HOSTING_FEATURE_REQUIRED ? 1 : hosting_feature($feature),
+      '#default_value' => hosting_feature($feature) ? 1 : 0,
       '#required' => hosting_feature($feature) == HOSTING_FEATURE_REQUIRED,
       '#disabled' => $locked,
     );
@@ -454,17 +455,22 @@ function hosting_features_enable($features, $rebuild = TRUE, $enable = TRUE) {
  */
 function hosting_features_disable($disable, $rebuild = TRUE, $disable_module = TRUE) {
   if (count($disable)) {
+    $features = hosting_get_features();
+    $titles = array();
+    foreach ($disable as $feature) {
+      $titles[] = isset($features[$feature]['title']) ? $features[$feature]['title'] : $feature;
+    }
     drupal_set_message(t("Disabling %feature feature!plural.", array(
-      '%feature' => implode(", ", $disable),
+      '%feature' => implode(", ", $titles),
       '!plural' => count($disable) > 1 ? 's' : '',
     )));
     include_once 'includes/install.inc';
     if ($disable_module) {
+      // hosting_modules_disabled() runs each feature's own callback.
       module_disable(array_keys($disable));
     }
-    $features = hosting_get_features();
     foreach ($disable as $module => $feature) {
-      if (isset($features[$feature]['disable']) && function_exists($callback = $features[$feature]['disable'])) {
+      if (!$disable_module && isset($features[$feature]['disable']) && function_exists($callback = $features[$feature]['disable'])) {
         $callback();
       }
       variable_set('hosting_feature_' . $feature, HOSTING_FEATURE_DISABLED);
@@ -480,7 +486,8 @@ function hosting_features_disable($disable, $rebuild = TRUE, $disable_module = T
  * Determine the status and actions to take on Hosting features.
  *
  * Given an array of Hosting features and their desired statuses, determine
- * which are enabled, which should be, and which should be disabled.
+ * which are enabled, which should be, and which should be disabled. Each list
+ * holds the features' keys, by module.
  */
 function hosting_determine_features_status($values) {
   $features = hosting_get_features();
@@ -495,26 +502,32 @@ function hosting_determine_features_status($values) {
     $value = $values['hosting_feature_' . $feature];
     $current = $info['enabled'];
     if ($current) {
-      $enabled[$features[$feature]['module']] = $features[$feature]['title'];
+      $enabled[$features[$feature]['module']] = $feature;
       if (!$value) {
-        $disable[$features[$feature]['module']] = $features[$feature]['title'];
+        $disable[$features[$feature]['module']] = $feature;
       }
     }
     elseif ($value) {
-      $enable[$features[$feature]['module']] = $feature;
-      // Add dependencies to enable.
-      if (isset($info['dependencies']['features']) && count($info['dependencies']['features'])) {
-        foreach ($info['dependencies']['features'] as $module_dep => $feature_dep) {
-          $enable[$module_dep] = $feature_dep;
+      // Add the features it needs, and the ones those need in turn.
+      $needs = array($info['module'] => $feature);
+      while ($needs) {
+        $enable += $needs;
+        $next = array();
+        foreach ($needs as $need) {
+          if (!empty($features[$need]['dependencies']['features'])) {
+            $next += $features[$need]['dependencies']['features'];
+          }
         }
+        $needs = array_diff_key($next, $enable);
       }
     }
   }
 
   // Remove any features we're about to enable from those to disable.
-  $disable = array_diff_assoc($disable, $enable);
-  // Remove any features already enabled from those to enable.
-  $enable = array_diff_assoc($enable, $enabled);
+  $disable = array_diff_key($disable, $enable);
+  // Remove any features already enabled from those to enable: one that is on
+  // keeps the permissions its roles have now.
+  $enable = array_diff_key($enable, $enabled);
 
   return array(
     'enabled' => $enabled,
