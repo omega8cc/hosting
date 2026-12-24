@@ -138,7 +138,8 @@ function hosting_server_hosting_tasks() {
 
   $tasks['server']['delete'] = array(
     'title' => t('Delete Server'),
-    'description' => t('Delete the server.'),
+    'description' => t('Deleting this server removes it from the control panel. This process can not be undone. It can not be performed while platforms or sites use the server.'),
+    'dialog' => TRUE,
   );
 
   return $tasks;
@@ -317,6 +318,57 @@ function hosting_server_form_alter(&$form, &$form_state, $form_id) {
       $form['actions']['delete']['#type'] = 'hidden';
     }
   }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for hosting_task_confirm_form.
+ *
+ * The Delete page of a server in use says so instead of asking.
+ */
+function hosting_server_form_hosting_task_confirm_form_alter(&$form, &$form_state) {
+  if (isset($form['task']['#value']) && $form['task']['#value'] == 'delete' && isset($form['nid']['#value'])) {
+    $why = hosting_server_delete_refusal(node_load($form['nid']['#value']));
+    if ($why !== FALSE) {
+      hosting_node_delete_refuse_form($form, array($why));
+    }
+  }
+}
+
+/**
+ * Why a server may not be deleted, if platforms or sites still use it.
+ *
+ * @param object $node
+ *   A loaded node.
+ *
+ * @return string|false
+ *   The reason for the person deleting, or FALSE when nothing uses the server
+ *   or the node is none.
+ */
+function hosting_server_delete_refusal($node) {
+  if (!is_object($node) || $node->type != 'server') {
+    return FALSE;
+  }
+  $platforms = $sites = 0;
+  if (defined('HOSTING_PLATFORM_DELETED')) {
+    $platforms = (int) db_query('SELECT COUNT(*) FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid WHERE p.web_server = :nid AND p.status <> :deleted', array(
+      ':nid' => $node->nid,
+      ':deleted' => HOSTING_PLATFORM_DELETED,
+    ))->fetchField();
+  }
+  if (defined('HOSTING_SITE_DELETED')) {
+    $sites = (int) db_query('SELECT COUNT(DISTINCT s.nid) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid LEFT JOIN {hosting_platform} p ON p.nid = s.platform WHERE (s.db_server = :nid OR p.web_server = :nid) AND s.status <> :deleted', array(
+      ':nid' => $node->nid,
+      ':deleted' => HOSTING_SITE_DELETED,
+    ))->fetchField();
+  }
+  if (!$platforms && !$sites) {
+    return FALSE;
+  }
+  return t('Server %name cannot be deleted while it is in use: @platforms and @sites are on it. Delete them, or move them to another server, first.', array(
+    '%name' => $node->title,
+    '@platforms' => format_plural($platforms, '1 platform', '@count platforms'),
+    '@sites' => format_plural($sites, '1 site', '@count sites'),
+  ));
 }
 
 /**

@@ -300,6 +300,7 @@ function hosting_platform_permission() {
     ),
     'create sites on locked platforms' => array(
       'title' => t('create sites on locked platforms'),
+      'description' => t('Not used: a locked platform takes no new site until it is unlocked.'),
     ),
     'create dlock task' => array(
       'title' => t('create dlock task'),

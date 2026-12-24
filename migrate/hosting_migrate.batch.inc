@@ -170,6 +170,12 @@ function hosting_migrate_platform_submit($form, &$form_state) {
       $target = $form_state['storage']['target_platform'];
 
       $task = hosting_add_task($current, 'migrate', array('target_platform' => $target), HOSTING_TASK_SUCCESS);
+      if (!$task) {
+        // Nothing can be queued now, and the messages say why: the list of
+        // sites stays, to be submitted again.
+        $form_state['rebuild'] = TRUE;
+        return;
+      }
 
       $operations = array();
       foreach ($form_state['storage']['passed'] as $nid => $url) {
@@ -201,24 +207,36 @@ function hosting_migrate_platform_submit($form, &$form_state) {
 /**
  * Batch callback for platform migration submission.
  */
-function hosting_migrate_platform_submit_batch($site_id, $target_platform, $url, $platform_task_vid) {
+function hosting_migrate_platform_submit_batch($site_id, $target_platform, $url, $platform_task_vid, &$context) {
   $site = node_load($site_id);
   if (function_exists('idna_convert_encode')) {
     $url = idna_convert_encode($url);
   }
-  hosting_add_task($site_id, 'migrate', array(
+  $task = hosting_add_task($site_id, 'migrate', array(
     'target_platform' => $target_platform,
     'new_uri' => $url,
     'new_db_server' => $site->db_server,
   ));
-  hosting_task_log($platform_task_vid, 'success', t("Migrate task for !url created", array('!url' => $url)));
+  if ($task) {
+    $context['results']['queued'][] = $url;
+    hosting_task_log($platform_task_vid, 'success', t("Migrate task for !url created", array('!url' => $url)));
+  }
+  else {
+    $context['results']['refused'][] = $url;
+    hosting_task_log($platform_task_vid, 'warning', t("No Migrate task for !url was created", array('!url' => $url)));
+  }
 }
 
 /**
  * Batch finished callback for platform migration submission.
  */
-function hosting_migrate_platform_submit_finished() {
-  drupal_set_message(t('The sites have been added to the task queue to be migrated'));
+function hosting_migrate_platform_submit_finished($success, $results, $operations) {
+  if (!empty($results['queued'])) {
+    drupal_set_message(t('The sites have been added to the task queue to be migrated'));
+  }
+  if (!empty($results['refused'])) {
+    drupal_set_message(t('No Migrate task was queued for: @sites', array('@sites' => implode(', ', $results['refused']))), 'error');
+  }
 }
 
 /**

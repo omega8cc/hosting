@@ -69,7 +69,8 @@ function drush_hosting_task_validate($id, $type = NULL) {
       $arguments = func_get_args();
       $drush_args = array_splice($arguments, 2);
       foreach ($drush_args as $i => $arg) {
-        list($name, $value) = explode('=', $arg);
+        // Only the first "=" ends the name: the value may hold more of them.
+        list($name, $value) = array_pad(explode('=', $arg, 2), 2, '');
         $task_args[$name] = $value;
       }
       $task = hosting_add_task($ref->nid, $type, $task_args);
