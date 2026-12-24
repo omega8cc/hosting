@@ -80,7 +80,7 @@ function hosting_api_schema() {
         'not null' => TRUE,
       ),
       'body_hash' => array(
-        'description' => 'The SHA-256 sum of what was sent; the body itself is not kept.',
+        'description' => 'What was sent, hashed with the key of this server; the body itself is not kept.',
         'type' => 'char',
         'length' => 64,
         'not null' => TRUE,
@@ -134,7 +134,67 @@ function hosting_api_schema() {
       'created' => array('created'),
     ),
   );
+  $schema['hosting_api_failure'] = array(
+    'description' => 'Why a call of the panel interface failed, by the reference the caller was given.',
+    'fields' => array(
+      'reference' => array(
+        'description' => 'The reference in the answer.',
+        'type' => 'char',
+        'length' => 12,
+        'not null' => TRUE,
+      ),
+      'uid' => array(
+        'description' => 'The panel account that asked, 0 before a sign-in.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'address' => array(
+        'description' => 'What was called.',
+        'type' => 'varchar',
+        'length' => 128,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+      'reason' => array(
+        'description' => 'What went wrong, and where in the code.',
+        'type' => 'text',
+        'not null' => TRUE,
+      ),
+      'created' => array(
+        'description' => 'When.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+    ),
+    'primary key' => array('reference'),
+    'indexes' => array(
+      'created' => array('created'),
+    ),
+  );
   return $schema;
+}
+
+/**
+ * Add the table that keeps why a call failed.
+ */
+function hosting_api_update_7001() {
+  if (!db_table_exists('hosting_api_failure')) {
+    db_create_table('hosting_api_failure', array(
+      'description' => 'Why a call of the panel interface failed, by the reference the caller was given.',
+      'fields' => array(
+        'reference' => array('type' => 'char', 'length' => 12, 'not null' => TRUE),
+        'uid' => array('type' => 'int', 'unsigned' => TRUE, 'not null' => TRUE, 'default' => 0),
+        'address' => array('type' => 'varchar', 'length' => 128, 'not null' => TRUE, 'default' => ''),
+        'reason' => array('type' => 'text', 'not null' => TRUE),
+        'created' => array('type' => 'int', 'not null' => TRUE, 'default' => 0),
+      ),
+      'primary key' => array('reference'),
+      'indexes' => array('created' => array('created')),
+    ));
+  }
 }
 
 /**

@@ -23,7 +23,7 @@ function hosting_subdirs_form_alter(&$form, &$form_state, $form_id) {
  */
 function hosting_subdirs_alter_alias_documentation($form, $form_state) {
   // Explain about base URLS in the context of subdirectories.
-  $domain_help = 'Hint: To serve a site from a subdirectory of a domain (e.g., example.com/site1), enter that address as its domain. The root domain (e.g., example.com) may be a site here or not, created before or after the sites in its subdirectories. Note: Once a site in a subdirectory is installed, its parent site is verified again automatically, which turns on the web server configuration for the first (and any future) sites in its subdirectory.';
+  $domain_help = 'Hint: To serve a site from a subdirectory of a domain (e.g., example.com/site1), enter that address as its domain. The root domain (e.g., example.com) may be a site of yours or no site here, created before or after the sites in its subdirectories. Note: Once a site in a subdirectory is installed, its parent site is verified again automatically, which turns on the web server configuration for the first (and any future) sites in its subdirectory.';
   if (isset($form['title']['#description'])) {
     $form['title']['#description'] .= $domain_help;
   }
@@ -69,6 +69,11 @@ function hosting_subdirs_alter_alias_validation($form, $form_state) {
  */
 function hosting_subdirs_validate_alias($site, $alias, $key) {
   $alias = hosting_site_clean_domain($alias);
+  // Before anything below tells of the other site.
+  if (hosting_subdirs_is_others($alias, isset($site->nid) ? $site->nid : 0)) {
+    form_set_error("aliases][$key", t('The domain name @alias is already in use', array('@alias' => $alias)));
+    return;
+  }
   // If we're adding a subdirectory alias, it can't begin with '/'.
   if (@strpos($alias, '/', 1)) {
     $subdir = explode('/', $alias, 2);
@@ -87,7 +92,8 @@ function hosting_subdirs_validate_alias($site, $alias, $key) {
       return;
     }
     if (!in_array($alias, $existing) && hosting_subdirs_carries_subdirs($alias)) {
-      form_set_error("aliases][$key", t('@alias carries subdirectory sites: create it as a site of its own rather than an alias.', array('@alias' => $alias)));
+      // The site's own name got this far: what lives below it may be hidden.
+      form_set_error("aliases][$key", hosting_subdirs_is_others($alias) ? t('The domain name @alias is already in use', array('@alias' => $alias)) : t('@alias carries subdirectory sites: create it as a site of its own rather than an alias.', array('@alias' => $alias)));
       return;
     }
     // No subdirectory in use, so validate normally.
@@ -105,9 +111,63 @@ function hosting_subdirs_validate_alias($site, $alias, $key) {
   if (!hosting_subdirs_valid_fqdn_subdir($alias)) {
     form_set_error("aliases][$key", t('The domain name @alias is not a valid subdir url', array('@alias' => $alias)));
   }
-  elseif ($error = hosting_subdirs_address_error($alias)) {
+  // An alias the site has already is left to stand, here as well.
+  elseif (!(isset($site->aliases) && in_array($alias, (array) $site->aliases)) && ($error = hosting_subdirs_address_error($alias))) {
     form_set_error("aliases][$key", $error);
   }
+}
+
+/**
+ * Implements hook_allow_domain().
+ *
+ * @see hosting_domain_allowed()
+ */
+function hosting_subdirs_allow_domain($url, $params = array()) {
+  $params = (array) $params;
+  return !hosting_subdirs_is_others(hosting_site_clean_domain($url), isset($params['nid']) ? $params['nid'] : 0);
+}
+
+/**
+ * Whether an address belongs with a site the current user may not see.
+ *
+ * A domain serves all that is below it, so an address below a site's name is
+ * for those who may see that site, and so is a name below which one lives. Sites
+ * below a domain that is no site here have nothing to do with each other.
+ *
+ * @param string $address
+ *   A cleaned address, example.com or example.com/site1.
+ * @param int $nid
+ *   The site it is for. The names that one has already stay its own.
+ */
+function hosting_subdirs_is_others($address, $nid = 0) {
+  // The queue asks for nobody; the form that filled it has asked.
+  if ($address === '' || user_access('bypass node access') || (drupal_is_cli() && user_is_anonymous())) {
+    return FALSE;
+  }
+  if ($nid && in_array($address, hosting_site_current_names($nid), TRUE)) {
+    return FALSE;
+  }
+  $names = db_or()->condition('a.alias', db_like($address) . '/%', 'LIKE');
+  $above = array();
+  for ($name = $address; ($slash = strrpos($name, '/')) !== FALSE;) {
+    $name = substr($name, 0, $slash);
+    $above[] = $name;
+  }
+  if ($above) {
+    $names->condition('n.title', $above)->condition('a.alias', $above);
+  }
+  $query = db_select('node', 'n')->fields('n', array('nid'))->distinct()
+    ->condition('n.nid', (int) $nid, '<>')
+    ->condition('s.status', HOSTING_SITE_DELETED, '<>')
+    ->condition($names);
+  $query->join('hosting_site', 's', 's.vid = n.vid');
+  $query->leftJoin('hosting_site_alias', 'a', 'a.vid = n.vid');
+  foreach (node_load_multiple($query->execute()->fetchCol()) as $site) {
+    if (!node_access('view', $site)) {
+      return TRUE;
+    }
+  }
+  return FALSE;
 }
 
 /**
@@ -168,17 +228,21 @@ function hosting_subdirs_address_error($address) {
   }
   // The parent's vhost is the one that serves its subdirectories, and a
   // domain that is another site's alias belongs to that site's vhost.
-  $owner = db_query("SELECT n.title FROM {hosting_site_alias} a INNER JOIN {node} n ON n.vid = a.vid INNER JOIN {hosting_site} s ON s.vid = n.vid WHERE a.alias = :alias AND s.status <> :deleted", array(':alias' => $parent, ':deleted' => HOSTING_SITE_DELETED))->fetchField();
-  if ($owner && $owner != $parent) {
-    return t('@parent is an alias of @site: use @site/@subdir instead.', array('@parent' => $parent, '@site' => $owner, '@subdir' => $subdir));
+  $site = db_query("SELECT n.nid, n.title, s.platform FROM {node} n INNER JOIN {hosting_site} s ON s.vid = n.vid LEFT JOIN {hosting_site_alias} a ON a.vid = n.vid WHERE (n.title = :title OR a.alias = :alias) AND s.status <> :deleted", array(':title' => $parent, ':alias' => $parent, ':deleted' => HOSTING_SITE_DELETED))->fetchObject();
+  $error = FALSE;
+  if ($site && $site->title != $parent) {
+    $error = t('@parent is an alias of @site: use @site/@subdir instead.', array('@parent' => $parent, '@site' => $site->title, '@subdir' => $subdir));
   }
   // Only Drupal and Backdrop sites carry subdirectory sites: the vhost of a
   // Grav, Textpattern or static site includes no subdirectory configs.
-  $platform = db_query("SELECT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE n.type = 'site' AND n.title = :title AND s.status <> :deleted", array(':title' => $parent, ':deleted' => HOSTING_SITE_DELETED))->fetchField();
-  if (hosting_subdirs_platform_is_foreign($platform)) {
-    return t('@parent is a Grav, Textpattern or static site, which cannot carry subdirectory sites.', array('@parent' => $parent));
+  elseif ($site && hosting_subdirs_platform_is_foreign($site->platform)) {
+    $error = t('@parent is a Grav, Textpattern or static site, which cannot carry subdirectory sites.', array('@parent' => $parent));
   }
-  return FALSE;
+  // Nothing about a site is said to somebody who may not see it.
+  if ($error && !node_access('view', node_load($site->nid))) {
+    $error = t('The domain name @alias is already in use', array('@alias' => $address));
+  }
+  return $error;
 }
 
 /**

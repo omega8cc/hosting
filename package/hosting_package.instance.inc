@@ -441,6 +441,7 @@ function hosting_package_instances_load($param) {
  */
 function _hosting_package_instances_load($param, $multiple = FALSE) {
   $instances = array();
+  $languages = TRUE;
 
   $query = db_select('hosting_package_instance', 'i')
     ->addTag('hosting_package_instances_load')
@@ -465,6 +466,10 @@ function _hosting_package_instances_load($param, $multiple = FALSE) {
       $query->where('(i.platform = 0 OR i.platform = i.rid)');
     }
     unset($param['platform_own']);
+    // 'languages' => FALSE: for a caller that has no use for them, one query
+    // less for each instance.
+    $languages = !isset($param['languages']) || $param['languages'];
+    unset($param['languages']);
     // Turn the conditions into a query.
     foreach ($param as $key => $value) {
       $query->condition($key, $value);
@@ -477,7 +482,9 @@ function _hosting_package_instances_load($param, $multiple = FALSE) {
   $result = $query->execute();
 
   foreach ($result as $instance) {
-    $instance->languages = _hosting_package_instances_load_languages($instance->iid);
+    if ($languages) {
+      $instance->languages = _hosting_package_instances_load_languages($instance->iid);
+    }
     if (!$multiple) {
       return $instance;
     }

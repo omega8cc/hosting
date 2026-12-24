@@ -225,9 +225,6 @@ function hosting_ssl_filter_key($key) {
  */
 function hosting_ssl_nodeapi_site_validate($node, &$form) {
   if (!empty($node->ssl_enabled)) {
-    // TODO: find a way to avoid calling this function multiple times in hook_validate
-    $valid_options = hosting_site_available_options($node);
-
     if (!empty($node->ssl_key) && $node->ssl_key == HOSTING_SSL_CUSTOM_KEY) {
       if (!strlen($node->ssl_key_new)) {
         form_set_error('ssl_key_new', t("The encryption key field is required to enable us to generate a new SSL certificate for your site."));
@@ -254,7 +251,7 @@ function hosting_ssl_nodeapi_site_validate($node, &$form) {
       }
     }
     else {
-      if (!in_array($node->ssl_key, $valid_options['ssl_key'])) {
+      if (!in_array($node->ssl_key, array_keys(hosting_ssl_get_site_keys($node)))) {
         form_set_error('ssl_key', t("You have chosen an invalid SSL key"));
       }
     }

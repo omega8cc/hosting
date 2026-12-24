@@ -185,6 +185,12 @@ function _hosting_grav_pre_cutover_task($task) {
         array('@site' => hosting_site_get_domain($holder->title))));
       return;
     }
+    if (!hosting_site_same_client($holder, $site)) {
+      drush_set_error('HOSTING_GRAV_CUTOVER_CLIENT',
+        dt('@site belongs to another client than this site, and cutover would delete it.',
+        array('@site' => hosting_site_get_domain($holder->title))));
+      return;
+    }
     // The holder is whatever answers to the domain typed into the dialog, so
     // the account that queued the task must be allowed to administer it —
     // the task permission is granted per account, not per site, and the

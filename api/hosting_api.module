@@ -175,10 +175,20 @@ function hosting_api_page() {
 }
 
 /**
+ * Implements hook_tfa_basic_set_up().
+ *
+ * An account that has just set up its second step signs in again, as in the
+ * panel: what the password alone had opened ends.
+ */
+function hosting_api_tfa_basic_set_up($account) {
+  db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+}
+
+/**
  * Implements hook_cron().
  *
  * Ended sign-ins go. Of a request, the answer is kept for a day and the record
- * of who asked for what for 90 days.
+ * of who asked for what for 90 days, as long as the reason of a failed call.
  */
 function hosting_api_cron() {
   db_delete('hosting_api_token')
@@ -191,7 +201,10 @@ function hosting_api_cron() {
     ->condition('created', REQUEST_TIME - 86400, '<')
     ->isNotNull('answer')
     ->execute();
-  db_delete('hosting_api_request')
-    ->condition('created', REQUEST_TIME - 90 * 86400, '<')
-    ->execute();
+  $tables = array('hosting_api_request', 'hosting_api_failure');
+  foreach (array_filter($tables, 'db_table_exists') as $table) {
+    db_delete($table)
+      ->condition('created', REQUEST_TIME - 90 * 86400, '<')
+      ->execute();
+  }
 }

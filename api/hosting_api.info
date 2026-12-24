@@ -1,5 +1,5 @@
 name = Hosting Panel Interface
-description = Lets one other program on the same server show the panel's sites, tasks and backups to a person who signs in with their panel account. Works only where the server's administrator has switched it on.
+description = Lets one other program on the same server show the panel's sites, tasks and backups to a person who signs in with their panel account, and make or change a site for them. Works only where the server's administrator has switched it on.
 package = Hosting
 dependencies[] = hosting
 dependencies[] = hosting_client

@@ -107,6 +107,7 @@ function hosting_get_profiles($platform_nid = NULL, $field = 'title') {
       'p.package_type' => 'profile',
       'n.status' => 1,
       'platform_own' => TRUE,
+      'languages' => FALSE,
     ));
   }
   else {
@@ -115,6 +116,7 @@ function hosting_get_profiles($platform_nid = NULL, $field = 'title') {
       'n.status' => 1,
       'r.type' => 'platform',
       'platform_own' => TRUE,
+      'languages' => FALSE,
     ));
   }
 
@@ -140,6 +142,7 @@ function hosting_get_profile_platforms($profile, $check_old_short_name = FALSE) 
     'r.status' => 1,
     'r.type' => 'platform',
     'platform_own' => TRUE,
+    'languages' => FALSE,
   ));
 
   // The old-name lookup keys off the FIRST instance found above, so it has
@@ -153,20 +156,33 @@ function hosting_get_profile_platforms($profile, $check_old_short_name = FALSE) 
       'r.status' => 1,
       'r.type' => 'platform',
       'platform_own' => TRUE,
+      'languages' => FALSE,
     )));
   }
-  foreach ($instances as $iid => $instance) {
-    $platform = node_load($instance->rid);
+  if (!$instances) {
+    return $platforms;
+  }
+  // The titles at once: to load a platform asks a dozen questions more.
+  $nids = array();
+  foreach ($instances as $instance) {
+    $nids[] = $instance->rid;
+  }
+  $enabled = db_query('SELECT n.nid, n.title FROM {node} n INNER JOIN {hosting_platform} p ON p.vid = n.vid WHERE n.nid IN (:nids) AND p.status = :status', array(
+    ':nids' => array_unique($nids),
+    ':status' => HOSTING_PLATFORM_ENABLED,
+  ))->fetchAllKeyed();
+  $ignore = variable_get('hosting_ignore_default_profiles', FALSE);
+  foreach ($instances as $instance) {
+    if (!isset($enabled[$instance->rid])) {
+      continue;
+    }
     // this is one of the default profiles
-    if (in_array($instance->short_name, $defaults) &&
-      count(array_diff(array_values($platform->profiles), $defaults)) &&
-      variable_get('hosting_ignore_default_profiles', FALSE)) {
+    if ($ignore && in_array($instance->short_name, $defaults) &&
+      array_diff(hosting_get_profiles($instance->rid, 'short_name'), $defaults)) {
       // there are other profiles available on this platform. skip this.
       continue;
     }
-    if ($platform->platform_status == HOSTING_PLATFORM_ENABLED) {
-      $platforms[$instance->rid] = $platform->title;
-    }
+    $platforms[$instance->rid] = $enabled[$instance->rid];
   }
 
   return $platforms;
