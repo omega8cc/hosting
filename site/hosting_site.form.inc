@@ -140,6 +140,15 @@ function hosting_site_open_platforms($nids, $account) {
 }
 
 /**
+ * The enabled platforms the current user may put a site on, titles by nid.
+ */
+function hosting_site_own_platforms() {
+  $platforms = _hosting_get_platforms(0, TRUE);
+  $open = hosting_site_open_platforms(array_keys($platforms), user_load($GLOBALS['user']->uid));
+  return array_intersect_key($platforms, array_flip($open));
+}
+
+/**
  * Pass in a site node and return an array of valid options for it's fields.
  *
  * Modules can define the hook_hosting_site_options_alter function to modify

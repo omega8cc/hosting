@@ -807,14 +807,15 @@ function hosting_task_grav_upgrade_form($node) {
  *
  * Marker presence already implies a verified, non-deleted Grav platform (the
  * marker is written on platform verify and cleared on delete);
- * _hosting_get_platforms(0, TRUE) additionally drops locked ones. The site's
+ * hosting_site_own_platforms() additionally drops locked ones and those the
+ * current user may put no site on, as Migrate and Clone do. The site's
  * own platform stays in the list: a capsule is self-contained, so upgrading a
  * copy on the same platform is an ordinary choice. Titles are check_plain()ed
  * for direct use as radio option labels.
  */
 function _hosting_grav_copy_upgrade_targets() {
   $targets = array();
-  foreach (_hosting_get_platforms(0, TRUE) as $nid => $title) {
+  foreach (hosting_site_own_platforms() as $nid => $title) {
     if (hosting_grav_platform_is_grav($nid)) {
       $targets[$nid] = check_plain($title);
     }
@@ -963,7 +964,7 @@ function hosting_task_grav_copy_upgrade_form_validate($form, &$form_state) {
   if (empty($params['target_platform'])) {
     form_set_error('parameters][target_platform', t('You must choose a verified Grav target platform.'));
   }
-  elseif (!hosting_grav_platform_is_grav($params['target_platform'])) {
+  elseif (!is_scalar($params['target_platform']) || !array_key_exists($params['target_platform'], _hosting_grav_copy_upgrade_targets())) {
     form_set_error('parameters][target_platform', t('The chosen target platform is not a verified Grav platform.'));
   }
 }
@@ -1162,6 +1163,9 @@ function hosting_task_grav_cutover_form_validate($form, &$form_state) {
     }
     elseif (!hosting_task_dangerous_task_is_allowed('delete', $holder->nid)) {
       form_set_error('parameters][target_domain', t('@site is guarded against deletion; cutover would need to delete it.', array('@site' => hosting_site_get_domain($holder->title))));
+    }
+    elseif (!hosting_site_same_client($holder, $site)) {
+      form_set_error('parameters][target_domain', t('@site belongs to another client than this site, and cutover would delete it.', array('@site' => hosting_site_get_domain($holder->title))));
     }
     elseif (!_hosting_grav_may_retire_site($holder, $user)) {
       form_set_error('parameters][target_domain', t('You may not retire @site, and cutover would delete it.', array('@site' => hosting_site_get_domain($holder->title))));

@@ -207,12 +207,13 @@ function hosting_backdrop_hosting_tasks() {
  *
  * Marker presence already implies a verified, non-deleted Backdrop platform
  * (the marker is written on platform verify and cleared on delete);
- * _hosting_get_platforms(0, TRUE) additionally drops locked ones. Titles
+ * hosting_site_own_platforms() additionally drops locked ones and those the
+ * current user may put no site on, as Migrate and Clone do. Titles
  * are check_plain()ed for direct use as radio option labels.
  */
 function _hosting_backdrop_upgrade_targets() {
   $targets = array();
-  foreach (_hosting_get_platforms(0, TRUE) as $nid => $title) {
+  foreach (hosting_site_own_platforms() as $nid => $title) {
     if (hosting_backdrop_platform_is_backdrop($nid)) {
       $targets[$nid] = check_plain($title);
     }
@@ -356,7 +357,7 @@ function hosting_task_backdrop_upgrade_form_validate($form, &$form_state) {
   if (empty($params['target_platform'])) {
     form_set_error('parameters][target_platform', t('You must choose a verified Backdrop target platform.'));
   }
-  elseif (!hosting_backdrop_platform_is_backdrop($params['target_platform'])) {
+  elseif (!is_scalar($params['target_platform']) || !array_key_exists($params['target_platform'], _hosting_backdrop_upgrade_targets())) {
     form_set_error('parameters][target_platform', t('The chosen target platform is not a verified Backdrop platform.'));
   }
 }
@@ -367,13 +368,14 @@ function hosting_task_backdrop_upgrade_form_validate($form, &$form_state) {
  * No per-platform "Drupal 7" marker exists (the Backdrop marker is
  * backend-reported; nothing equivalent marks D7), so the list is derived from
  * the platform's core release version: enabled, unlocked platforms whose
- * release version starts with "7." and that carry no Backdrop marker. The
+ * release version starts with "7.", that carry no Backdrop marker and that the
+ * current user may put a site on. The
  * backend validate re-checks the target with a positive filesystem test, so
  * a platform mis-versioned here fails closed there.
  */
 function _hosting_backdrop_d6_upgrade_targets() {
   $targets = array();
-  foreach (_hosting_get_platforms(0, TRUE) as $nid => $title) {
+  foreach (hosting_site_own_platforms() as $nid => $title) {
     if (hosting_backdrop_platform_is_backdrop($nid)) {
       continue;
     }
@@ -627,6 +629,9 @@ function hosting_task_backdrop_cutover_form_validate($form, &$form_state) {
     }
     elseif (!hosting_task_dangerous_task_is_allowed('delete', $holder->nid)) {
       form_set_error('parameters][target_domain', t('@site is guarded against deletion; cutover would need to delete it.', array('@site' => hosting_site_get_domain($holder->title))));
+    }
+    elseif (!hosting_site_same_client($holder, $site)) {
+      form_set_error('parameters][target_domain', t('@site belongs to another client than this site, and cutover would delete it.', array('@site' => hosting_site_get_domain($holder->title))));
     }
     elseif (!hosting_site_address_allowed($params['target_domain'], array('nid' => $holder->nid))) {
       // example.com/blog is held by the name blog.example.com; this copy would

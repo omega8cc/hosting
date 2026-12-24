@@ -1038,6 +1038,16 @@ function hosting_site_get_domain($domain) {
 }
 
 /**
+ * Whether two sites belong to the same client.
+ *
+ * Asked before one takes the place of the other, of everybody: a person can
+ * belong to two clients, and the site that goes is deleted.
+ */
+function hosting_site_same_client($one, $other) {
+  return isset($one->client) && isset($other->client) && (int) $one->client === (int) $other->client;
+}
+
+/**
  * Whether an address a person typed is free for a site.
  *
  * A subdirectory address has two names, and both have to be: example.com/blog
