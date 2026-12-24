@@ -316,6 +316,9 @@ function hosting_static_replace_denied($pair, $account) {
       return t('This account may not change @site.', array('@site' => $pair[$which]->title));
     }
   }
+  if (is_object($pair['source']) && !hosting_site_same_client($pair['source'], $pair['copy'])) {
+    return t('This site and its static copy belong to different clients.');
+  }
   if (is_object($pair['source']) && hosting_static_delete_is_guarded($pair['source']->nid)) {
     return t('@site is guarded against deletion, and Replace with static copy would delete it.', array('@site' => $pair['source']->title));
   }

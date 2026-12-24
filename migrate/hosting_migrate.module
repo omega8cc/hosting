@@ -99,7 +99,11 @@ function hosting_task_migrate_form_validate($form, &$form_state) {
       && in_array($url, $site->aliases_automatic)) {
       $params = array('nid' => $site->nid);
     }
-    if (!hosting_domain_allowed($url, $params)) {
+    // As it was typed, a subdirectory address can be an alias this site has: the
+    // renamed site takes it along, a clone does not.
+    $typed = hosting_site_clean_domain($form_state['values']['parameters']['new_uri']);
+    $own = isset($form_state['values']['task']) && $form_state['values']['task'] == 'migrate' && isset($site->nid) ? array('nid' => $site->nid) : array();
+    if (!hosting_domain_allowed($url, $params) || ($typed != $url && !hosting_domain_allowed($typed, $own))) {
       form_set_error('title', t("The domain name you have specified is not unique or not allowed."));
     }
   }
