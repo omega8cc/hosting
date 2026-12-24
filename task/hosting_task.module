@@ -158,6 +158,9 @@ function hosting_task_log_ajax($node, $last_position, $id) {
  *   True if task has finished, false otherwise.
  */
 function hosting_task_task_has_finished($task) {
+  if (in_array($task->task_status, array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING))) {
+    return FALSE;
+  }
   // Check to see if the execution time of task has been set, and if it has
   // allow an additional 30 seconds for the logs to be entered into the DB.
   return !empty($task->delta) && $task->executed + $task->delta + 30 < REQUEST_TIME;
@@ -232,34 +235,160 @@ function hosting_task_ajax_queue() {
 }
 
 /**
- * Cancel a task before it's started.
+ * Page callback: cancel a task before it's started.
  */
 function hosting_task_cancel($node) {
-  if ($node->type == 'task' && $node->task_status == HOSTING_TASK_QUEUED) {
-    $node->task_status = HOSTING_TASK_WARNING;
-    node_save($node);
-
-    // Log the cancellation.
-    hosting_task_log($node->vid, 'warning', t("Task was cancelled."));
-    drupal_goto('node/' . $node->rid);
+  if (!hosting_task_cancel_waiting($node, t("Task was cancelled."))) {
+    drupal_set_message(t('The task was not cancelled: it no longer waits in the queue.'), 'warning');
   }
-
-  drupal_access_denied();
+  drupal_goto('node/' . $node->rid);
 }
 
 /**
- * Implements hook_access().
+ * Cancel a task that waits in the queue.
+ *
+ * The one row of the waiting revision is changed, and only while it waits.
+ * Saving the whole task put that revision back over the one its runner had
+ * just written, so a running task read as cancelled.
+ *
+ * @param object $task
+ *   The task node.
+ * @param string $message
+ *   The line for its log, translated.
+ *
+ * @return bool
+ *   TRUE when the task was cancelled, FALSE when it no longer waits.
+ */
+function hosting_task_cancel_waiting($task, $message) {
+  global $user;
+
+  $current = db_select('node', 'n')
+    ->fields('n', array('vid'))
+    ->condition('n.nid', $task->nid);
+  $cancelled = db_update('hosting_task')
+    ->fields(array('task_status' => HOSTING_TASK_WARNING))
+    ->condition('vid', $task->vid)
+    ->condition('vid', $current, 'IN')
+    ->condition('task_status', HOSTING_TASK_QUEUED)
+    ->execute();
+  if (!$cancelled) {
+    return FALSE;
+  }
+  // The revision names who changed the task last, and when.
+  db_update('node_revision')
+    ->fields(array('uid' => $user->uid, 'timestamp' => REQUEST_TIME))
+    ->condition('vid', $task->vid)
+    ->execute();
+  db_update('node')
+    ->fields(array('changed' => REQUEST_TIME))
+    ->condition('nid', $task->nid)
+    ->execute();
+  hosting_task_log($task->vid, 'warning', $message);
+  entity_get_controller('node')->resetCache(array($task->nid));
+  $task->task_status = HOSTING_TASK_WARNING;
+  module_invoke_all('hosting_task_update_status', $task, HOSTING_TASK_WARNING);
+  return TRUE;
+}
+
+/**
+ * Take a task, to run it now: the one place that marks a task as running.
+ *
+ * Its row is claimed as it was loaded, and the running revision saved, in one
+ * transaction: a cancel of the same moment comes first, and the task is not
+ * taken, or it waits for the end of this and finds the task running. Loaded,
+ * looked at and saved, a task ran that its person was told is cancelled.
+ *
+ * @param object $task
+ *   The task node as it was loaded: waiting, or as it ended for a forced run.
+ *   It is the running revision afterwards.
+ *
+ * @return bool
+ *   FALSE when it is no longer as it was loaded: cancelled, or another runner
+ *   has it.
+ */
+function hosting_task_take($task) {
+  $loaded = $task->vid;
+  $status = $task->task_status;
+  $transaction = db_transaction();
+  try {
+    // Asked for with its lock: an update to the status it has already would
+    // count no row, and that is how a runner that died leaves one.
+    $now = db_query('SELECT task_status FROM {hosting_task} WHERE vid = :vid FOR UPDATE', array(':vid' => $loaded))->fetchField();
+    $current = db_query('SELECT vid FROM {node} WHERE nid = :nid', array(':nid' => $task->nid))->fetchField();
+    if ($now === FALSE || $now != $status || $current != $loaded) {
+      return FALSE;
+    }
+    db_update('hosting_task')
+      ->fields(array('task_status' => HOSTING_TASK_PROCESSING))
+      ->condition('vid', $loaded)
+      ->execute();
+    $task->task_status = HOSTING_TASK_PROCESSING;
+    $task->revision = TRUE;
+    node_save($task);
+    hosting_task_record_runner($task);
+  }
+  catch (Exception $e) {
+    $transaction->rollback();
+    throw $e;
+  }
+  // The end of the transaction. The earlier revision keeps its own status, but
+  // not before whoever waits for its row has seen the other one.
+  unset($transaction);
+  try {
+    db_update('hosting_task')
+      ->fields(array('task_status' => $status))
+      ->condition('vid', $loaded)
+      ->execute();
+  }
+  catch (Exception $e) {
+    // Only the history of the task: no reason not to run it.
+    watchdog_exception('hosting_task', $e);
+  }
+  return TRUE;
+}
+
+/**
+ * Record this process as the runner of a task that is running.
+ *
+ * The final status is written only in the runner's shutdown handler, so one
+ * that dies without it leaves the row at PROCESSING forever; the dispatcher's
+ * reaper needs the PID to tell such an orphan from a genuinely running task.
+ * Guarded: the column arrives with update 7303, and this code can run against
+ * a not-yet-updated schema.
+ */
+function hosting_task_record_runner($task) {
+  if (db_field_exists('hosting_task', 'pid')) {
+    db_update('hosting_task')
+      ->fields(array('pid' => (int) getmypid()))
+      ->condition('vid', $task->vid)
+      ->execute();
+  }
+}
+
+/**
+ * Access callback of the cancel link.
  *
  * @param $node object
  *   the node object we're trying to access
  */
 function hosting_task_cancel_access($node) {
-  // Bring $user into scope, so we can test task ownership.
   global $user;
 
   // To prevent CSRF attacks, a unique token based upon user is used. Deny
   // access if the token is missing or invalid.
-  if (!isset($_GET['token']) || !drupal_valid_token($_GET['token'], $user->uid)) {
+  return isset($_GET['token']) && drupal_valid_token($_GET['token'], $user->uid) && hosting_task_cancel_allowed($node);
+}
+
+/**
+ * Whether the current user may cancel a task, whatever its status.
+ *
+ * @param object $node
+ *   The task node.
+ *
+ * @return bool
+ */
+function hosting_task_cancel_allowed($node) {
+  if (!is_object($node) || $node->type != 'task') {
     return FALSE;
   }
 
@@ -276,6 +405,7 @@ function hosting_task_cancel_access($node) {
       return TRUE;
     }
   }
+  return FALSE;
 }
 
 /**
@@ -645,8 +775,9 @@ function hosting_task_log($vid, $type, $message, $error = '', $timestamp = NULL)
  * Whether the current user may retry (or run again) the given task.
  *
  * The same triple hosting_task_cancel_access() uses: the retry permission,
- * the permission to create a task of that type, and view access to the node
- * the task runs on. The retry form carries the task nid as a plain hidden
+ * the permission to create a task of that type, and access to the node the
+ * task runs on, which a new task asks for too: to edit a platform or server, to
+ * see a site. The retry form carries the task nid as a plain hidden
  * value, so without this every holder of 'retry failed tasks' could re-queue
  * any task of any type on any node by posting another nid.
  */
@@ -672,7 +803,144 @@ function hosting_task_retry_access($node) {
   else {
     $permission = _hosting_task_create_permission($node->task_type, $ref->type);
   }
-  return $permission !== NULL && user_access($permission) && node_access('view', $ref);
+  return $permission !== NULL && user_access($permission) && node_access(in_array($ref->type, array('platform', 'server')) ? 'update' : 'view', $ref);
+}
+
+/**
+ * Why a task may not be retried (or run again) now, as one word, or ''.
+ *
+ * A retry is a new task of the person who asks for it, so it is asked what a
+ * new one is asked, and not while the task itself still waits or runs.
+ *
+ * @param object $task
+ *   The task node.
+ *
+ * @return string
+ *   'access' when this person may not retry it, 'waiting' or 'running' when
+ *   it has not ended yet, 'moving' while the panel moves to its new version,
+ *   'guarded' for a task the panel's own site is kept from, or the Delete of a
+ *   server in use (the reason is in the messages), 'backup' when the backup it names is no longer there, 'object'
+ *   when its site, platform or server takes no such task now, or '' when it
+ *   may be retried.
+ */
+function hosting_task_retry_refusal($task) {
+  if (!hosting_task_retry_access($task)) {
+    return 'access';
+  }
+  if ($task->task_status == HOSTING_TASK_QUEUED) {
+    return 'waiting';
+  }
+  if ($task->task_status == HOSTING_TASK_PROCESSING) {
+    return 'running';
+  }
+  if (function_exists('hosting_panel_is_moving') && hosting_panel_is_moving()) {
+    return 'moving';
+  }
+  $ref = node_load($task->rid);
+  if (!is_object($ref)) {
+    return 'object';
+  }
+  if (!hosting_task_dangerous_task_is_allowed($task->task_type, $ref->nid)) {
+    return 'guarded';
+  }
+  if ($task->task_type == 'delete' && function_exists('hosting_server_delete_refusal') && ($why = hosting_server_delete_refusal($ref))) {
+    drupal_set_message($why, 'error');
+    return 'guarded';
+  }
+  if (function_exists('hosting_site_task_backups_are_own') && !hosting_site_task_backups_are_own($ref->nid, $task->task_type, $task->task_args)) {
+    return 'backup';
+  }
+  if (in_array($task->task_type, array('install', 'import')) || ($task->task_type == 'verify' && $ref->type == 'site')) {
+    // Queued by saving the site, a disabled one too, whatever its page offers.
+    return isset($ref->site_status) && $ref->site_status == HOSTING_SITE_DELETED ? 'object' : '';
+  }
+  if (hosting_task_type_access($ref, $task->task_type)) {
+    return '';
+  }
+  // Whoever administers tasks may retry one of a type they could not start,
+  // an Export or the Git pull of a platform: then the object alone decides.
+  $permission = _hosting_task_create_permission($task->task_type, $ref->type);
+  if (user_access('administer tasks') && ($permission === NULL || !user_access($permission))) {
+    return hosting_task_object_takes_tasks($ref, $task->task_type) ? '' : 'object';
+  }
+  return 'object';
+}
+
+/**
+ * Whether a site, platform or server is in a state for a task, whoever asks.
+ */
+function hosting_task_object_takes_tasks($node, $type) {
+  if (hosting_task_outstanding($node->nid, 'delete')) {
+    return FALSE;
+  }
+  if (function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($node, $type)) {
+    return FALSE;
+  }
+  if ($node->type == 'platform') {
+    return $node->platform_status != HOSTING_PLATFORM_DELETED;
+  }
+  if ($node->type == 'site') {
+    if ($node->site_status == HOSTING_SITE_DELETED || (function_exists('hosting_site_is_leftover') && hosting_site_is_leftover($node->nid))) {
+      return FALSE;
+    }
+    return $node->site_status == HOSTING_SITE_ENABLED || in_array($type, array('enable', 'delete')) || (bool) hosting_task_outstanding($node->nid, 'enable');
+  }
+  return TRUE;
+}
+
+/**
+ * What the person who may not retry a task reads.
+ */
+function hosting_task_retry_refusal_message($why) {
+  switch ($why) {
+    case 'waiting':
+      return t('The task was not queued again: it still waits in the queue.');
+
+    case 'running':
+      return t('The task was not queued again: it is running now.');
+
+    case 'moving':
+      return t('The control panel is moving to its new version: the task was not queued. Queue it again in a few minutes.');
+
+    case 'backup':
+      return t('The task was not queued again: the backup it names is no longer there.');
+
+    case 'object':
+      return t('The task was not queued again: it cannot be run in the current state of its site, platform or server.');
+  }
+  return t('The task was not queued again.');
+}
+
+/**
+ * Queue a task again, as a new one.
+ *
+ * For a task hosting_task_retry_refusal() has nothing against.
+ *
+ * @param object $task
+ *   The task node to repeat.
+ *
+ * @return object
+ *   The task in the queue: a new one, or the same request that waits already.
+ */
+function hosting_task_retry_queue($task) {
+  if (empty($task->task_args) && ($queued = hosting_task_queued_nid($task->rid, $task->task_type)) && ($waiting = node_load($queued))) {
+    return $waiting;
+  }
+  hosting_task_log($task->vid, 'queue', t("The task is being retried and has been added to the hosting queue again"));
+  $node = clone $task;
+  $node->nid = NULL;
+  $node->vid = NULL;
+  $node->original = NULL;
+  $node->revision = TRUE;
+  $node->created = REQUEST_TIME;
+  $node->changed = REQUEST_TIME;
+  $node->task_status = HOSTING_TASK_QUEUED;
+  // The new task has not run yet.
+  $node->executed = NULL;
+  $node->delta = NULL;
+  $node->queued_by = hosting_task_queued_by();
+  node_save($node);
+  return $node;
 }
 
 /**
@@ -680,24 +948,18 @@ function hosting_task_retry_access($node) {
  */
 function hosting_task_retry($task_id) {
   $node = node_load($task_id);
-  if (!hosting_task_retry_access($node)) {
+  $why = hosting_task_retry_refusal($node);
+  if ($why === 'access') {
     drupal_access_denied();
     drupal_exit();
   }
-  if ($node->task_status != HOSTING_TASK_QUEUED) {
-    drupal_set_message(t("The task is being retried and has been added to the hosting queue again"));
-    hosting_task_log($node->vid, 'queue', t("The task is being retried and has been added to the hosting queue again"));
-    $node->nid = NULL;
-    $node->vid = NULL;
-    $node->original = NULL;
-    $node->revision = TRUE;
-    $node->created = REQUEST_TIME;
-    $node->changed = REQUEST_TIME;
-    $node->task_status = HOSTING_TASK_QUEUED;
-    $node->queued_by = hosting_task_queued_by();
-    node_save($node);
-    drupal_goto("node/{$node->nid}");
+  if ($why !== '') {
+    drupal_set_message(hosting_task_retry_refusal_message($why), 'error');
+    return;
   }
+  $task = hosting_task_retry_queue($node);
+  drupal_set_message(t("The task is being retried and has been added to the hosting queue again"));
+  drupal_goto("node/{$task->nid}");
 }
 
 /**
@@ -810,6 +1072,12 @@ function hosting_add_task($nid, $type, $args = NULL, $status = HOSTING_TASK_QUEU
     return FALSE;
   }
 
+  // A server that platforms or sites still use is not deleted.
+  if ($type == 'delete' && function_exists('hosting_server_delete_refusal') && ($why = hosting_server_delete_refusal(node_load($nid)))) {
+    drupal_set_message($why, 'error');
+    return FALSE;
+  }
+
   // Whoever queues it, a restore or a backup deletion is for the site's own
   // backups.
   if (function_exists('hosting_site_task_backups_are_own') && !hosting_site_task_backups_are_own($nid, $type, $args)) {
@@ -871,8 +1139,7 @@ function hosting_task_confirm_form($form, $form_state, $node, $task) {
   $tasks = hosting_available_tasks($node->type);
 
   if (!isset($tasks[$task]['dialog']) || !$tasks[$task]['dialog']) {
-    hosting_add_task($node->nid, $task);
-    if ($task == 'delete') {
+    if (hosting_add_task($node->nid, $task) && $task == 'delete') {
       // We're deleting a Hosting object, and thus its corresponding node. If
       // we stay on the current page, we'll end up with a 404, so redirect to
       // the home page.
@@ -968,7 +1235,9 @@ function hosting_task_confirm_form_submit($form, &$form_state) {
   }
 
   // Add the task to the queue with the parameters, including backup_mode.
-  hosting_add_task($values['nid'], $values['task'], $parameters);
+  // The task that waits now, or FALSE with the reason in the messages, stays
+  // in the form's state for whoever submits it from code.
+  $form_state['hosting_task'] = hosting_add_task($values['nid'], $values['task'], $parameters);
 
   // Redirect the user back to the originating node.
   $form_state['redirect'] = 'node/' . $values['nid'];
@@ -1202,10 +1471,9 @@ function hosting_task_cancel_queued($rid, $reason, $except_nid = 0) {
     if (!is_object($task) || $task->task_status != HOSTING_TASK_QUEUED) {
       continue;
     }
-    $task->task_status = HOSTING_TASK_WARNING;
-    node_save($task);
-    hosting_task_log($task->vid, 'warning', t("Task was cancelled: @reason", array('@reason' => $reason)));
-    $count++;
+    if (hosting_task_cancel_waiting($task, t("Task was cancelled: @reason", array('@reason' => $reason)))) {
+      $count++;
+    }
   }
   return $count;
 }
@@ -1926,6 +2194,17 @@ function hosting_task_retry_form($form, $form_state, $nid) {
 }
 
 /**
+ * Validation handler for the task retry button: says why there is no retry.
+ */
+function hosting_task_retry_form_validate($form, &$form_state) {
+  $why = hosting_task_retry_refusal(node_load($form_state['values']['task']));
+  // Who may not retry it at all is turned away by hosting_task_retry().
+  if ($why !== '' && $why !== 'access') {
+    form_set_error('', hosting_task_retry_refusal_message($why));
+  }
+}
+
+/**
  * Submit handler for the task retry button.
  */
 function hosting_task_retry_form_submit($form, &$form_state) {
@@ -2047,8 +2326,8 @@ function hosting_task_view($node, $view_mode, $langcode = NULL) {
     $next = _hosting_queue_next_run($queue);
     $node->content['info']['notexecuted'] = array(
       '#type' => 'item',
-      '#title' => t('This task has not been processed yet'),
-      '#markup' => t('It will be processed around %date, if the queue is not too crowded. The queue is currently run every %freq, was last run %last and processes %items items at a time. Server time is %time.', array('%freq' => format_interval($queue['frequency']), '%date' => format_date($next, 'custom', 'H:i:sO'), '%last' => hosting_format_interval($queue['last_run']), '%items' => $queue['items'], '%time' => format_date(REQUEST_TIME, 'custom', 'H:i:sO'))),
+      '#title' => t('Status'),
+      '#markup' => t('This task has not been processed yet.') . ' ' . t('It will be processed around %date, if the queue is not too crowded. The queue is currently run every %freq, was last run %last and processes %items items at a time. Server time is %time.', array('%freq' => format_interval($queue['frequency']), '%date' => format_date($next, 'custom', 'H:i:sO'), '%last' => hosting_format_interval($queue['last_run']), '%items' => $queue['items'], '%time' => format_date(REQUEST_TIME, 'custom', 'H:i:sO'))),
     );
   }
   if ($node->task_status) {

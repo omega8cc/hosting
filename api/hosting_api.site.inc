@@ -87,7 +87,6 @@ function hosting_api_site_options($request) {
 function hosting_api_site_create($request) {
   hosting_api_site_check_may_create();
   $sent = hosting_api_site_sent($request['body']);
-  hosting_api_site_check_addresses($sent);
   if (!isset($sent['client'])) {
     $own = hosting_api_site_own_clients();
     if (count($own) > 1) {
@@ -143,7 +142,6 @@ function hosting_api_site_edit($request) {
   }
   unset($body['revision']);
   $sent = hosting_api_site_sent($body);
-  hosting_api_site_check_addresses($sent, $site);
   $waiting = hosting_task_queued_nid($nid, 'verify');
   hosting_api_site_submit($site, $sent);
   $done = hosting_api_site_done($nid, 'verify', $waiting);
@@ -268,10 +266,6 @@ function hosting_api_site_values($sent, $site = NULL) {
     }
     elseif ($name === 'client') {
       $value = hosting_api_site_client_value($value, $site);
-    }
-    elseif ($name === 'aliases') {
-      // Its fields are counted by the names in them, and numbered from 0.
-      $value = array_values(array_filter($value));
     }
     // A browser sends texts, and Drupal takes the number 0 for nothing chosen.
     drupal_array_set_nested_value($values, explode('][', $known[$name][0]), is_int($value) ? (string) $value : $value);
@@ -623,7 +617,8 @@ function hosting_api_site_refuse($errors, $sent, $site) {
     $names[$field[0]] = $name;
   }
   $illegal = hosting_api_plain(t('An illegal choice has been detected. Please contact the site administrator.'));
-  $aliases = isset($sent['aliases']) ? array_filter($sent['aliases']) : ($site ? hosting_api_site_aliases($site) : array());
+  // The form moves them up over the blank ones.
+  $aliases = isset($sent['aliases']) ? array_filter(array_map('trim', $sent['aliases']), 'strlen') : ($site ? hosting_api_site_aliases($site) : array());
   $fields = array();
   $taken = TRUE;
   foreach ($errors as $control => $text) {
@@ -671,47 +666,6 @@ function hosting_api_site_taken($field, $name) {
 }
 
 /**
- * Refuses an address below a domain that is somebody else's site, and an alias
- * below which somebody else's site lives.
- *
- * The site form would name that site, tell of it, or take the address.
- */
-function hosting_api_site_check_addresses($sent, $site = NULL) {
-  $fields = array();
-  $addresses = isset($sent['title']) && !$site ? array('title' => $sent['title']) : array();
-  foreach (isset($sent['aliases']) ? $sent['aliases'] : array() as $i => $alias) {
-    $addresses['aliases.' . $i] = $alias;
-  }
-  $own = $site ? array_map('hosting_site_clean_domain', hosting_api_site_aliases($site)) : array();
-  foreach ($addresses as $name => $address) {
-    $address = hosting_site_clean_domain($address);
-    $slash = strpos($address, '/');
-    if (in_array($address, $own) || (!$slash && $name === 'title')) {
-      continue;
-    }
-    $domain = $slash ? substr($address, 0, $slash) : $address;
-    $query = db_select('node', 'n')->fields('n', array('nid'))->distinct()->condition('s.status', HOSTING_SITE_DELETED, '<>');
-    $query->join('hosting_site', 's', 's.vid = n.vid');
-    $names = db_or()->condition('n.title', $domain);
-    if (module_exists('hosting_alias')) {
-      $query->leftJoin('hosting_site_alias', 'a', 'a.vid = n.vid');
-      $names->condition('a.alias', $domain);
-      if (!$slash) {
-        $names->condition('a.alias', db_like($domain) . '/%', 'LIKE');
-      }
-    }
-    foreach (node_load_multiple($query->condition($names)->execute()->fetchCol()) as $holder) {
-      if (!node_access('view', $holder)) {
-        $fields[$name] = hosting_api_site_taken($name === 'title' ? 'title' : 'aliases', $address);
-      }
-    }
-  }
-  if ($fields) {
-    hosting_api_refuse('name_taken', '', $fields);
-  }
-}
-
-/**
  * The answer to a change of a site: the site, and the task that carries it out.
  *
  * @param int|false $waiting
@@ -724,6 +678,8 @@ function hosting_api_site_done($nid, $type, $waiting) {
   drupal_static_reset('hosting_api_object');
   $site = node_load($nid);
   $task = hosting_task_queued_nid($nid, $type);
+  // Somebody's task was waiting already and carries this out as well.
+  $shared = $task && $task == $waiting;
   if (!$task && $site->site_status != HOSTING_SITE_DELETED) {
     // The panel began to move while the form was at work, or something is
     // wrong: a change that is never carried out is none.
@@ -742,9 +698,8 @@ function hosting_api_site_done($nid, $type, $waiting) {
     'data' => array(
       // Made for a client its maker does not belong to, it may not open for them.
       'site' => node_access('view', $site) ? hosting_api_site_facts($site) : array('nid' => NULL, 'name' => hosting_api_text($site->title)),
-      'task' => $task ? hosting_api_task_facts(node_load($task)) : NULL,
-      // Somebody's task was waiting already and carries this out as well.
-      'task_was_waiting' => $task && $task == $waiting,
+      'task' => $shared ? hosting_api_task_shown(node_load($task)) : ($task ? hosting_api_task_facts(node_load($task)) : NULL),
+      'task_was_waiting' => $shared,
       'warnings' => $warnings,
     ),
   );
