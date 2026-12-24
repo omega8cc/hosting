@@ -10,6 +10,14 @@
 function hosting_migrate_platform($form, $form_state, $node) {
   $step = isset($form_state['storage']['step']) ? $form_state['storage']['step'] : 1;
 
+  // Each step is a page of its own and can be left without queuing anything.
+  $form['cancel'] = array(
+    '#type' => 'link',
+    '#title' => t('Cancel'),
+    '#href' => 'node/' . $node->nid,
+    '#weight' => 100,
+  );
+
   // Step 1 - choose target platform
   if ($step == 1) {
     $result = db_query("SELECT count(nid) as site_count FROM {hosting_site} WHERE status = :status AND verified > :verified AND platform = :platform", array(':status' => HOSTING_SITE_ENABLED, ':verified' => 0, ':platform' => $node->nid))->fetch();
@@ -108,16 +116,9 @@ function hosting_migrate_platform($form, $form_state, $node) {
 
   }
 
-  // Step 3 - All migrate tasks have been created, close the modal if needed.
+  // Step 3 - All migrate tasks have been created, show the target platform.
   if ($step == 3) {
-    if (!empty($GLOBALS['modalframe_page_template'])) {
-      if (module_exists('overlay')) {
-        overlay_close_dialog();
-      }
-    }
-    else {
-      drupal_goto('node/' . $form_state['storage']['target_platform']);
-    }
+    drupal_goto('node/' . $form_state['storage']['target_platform']);
   }
   return $form;
 }
@@ -161,12 +162,6 @@ function hosting_migrate_platform_submit($form, &$form_state) {
           'file' => drupal_get_path('module', 'hosting_migrate') . '/hosting_migrate.batch.inc',
         );
         batch_set($batch);
-
-        if (!empty($GLOBALS['modalframe_page_template'])) {
-          $batch = &batch_get();
-          $batch['url'] = 'hosting/js/batch';
-          $batch['source_page'] = 'hosting/js/' . $_GET['q'];
-        }
       }
       break;
     case 2:
@@ -195,12 +190,6 @@ function hosting_migrate_platform_submit($form, &$form_state) {
           'file' => drupal_get_path('module', 'hosting_migrate') . '/hosting_migrate.batch.inc',
         );
         batch_set($batch);
-
-        if (!empty($GLOBALS['modalframe_page_template'])) {
-          $batch = &batch_get();
-          $batch['url'] = 'hosting/js/batch';
-          $batch['source_page'] = 'hosting/js/' . $_GET['q'];
-        }
       }
 
       break;
