@@ -348,7 +348,7 @@ function hosting_task_backdrop_upgrade_form_validate($form, &$form_state) {
     if (!_hosting_valid_fqdn($url)) {
       form_set_error('parameters][new_uri', t('You have not specified a valid domain name.'));
     }
-    if (!hosting_domain_allowed($url)) {
+    if (!hosting_site_address_allowed($params['new_uri'])) {
       form_set_error('parameters][new_uri', t('The domain name you have specified is not unique or not allowed.'));
     }
   }
@@ -495,7 +495,7 @@ function hosting_task_backdrop_d6_upgrade_form_validate($form, &$form_state) {
     if (!_hosting_valid_fqdn($url)) {
       form_set_error('parameters][new_uri', t('You have not specified a valid domain name.'));
     }
-    if (!hosting_domain_allowed($url)) {
+    if (!hosting_site_address_allowed($params['new_uri'])) {
       form_set_error('parameters][new_uri', t('The domain name you have specified is not unique or not allowed.'));
     }
   }
@@ -619,11 +619,19 @@ function hosting_task_backdrop_cutover_form_validate($form, &$form_state) {
     elseif ($holder->nid == hosting_get_hostmaster_site_nid()) {
       form_set_error('parameters][target_domain', t('@domain is the hosting front-end; it cannot be taken over.', array('@domain' => $url)));
     }
+    elseif (!node_access('view', $holder)) {
+      form_set_error('parameters][target_domain', t('The domain name @domain is already in use.', array('@domain' => $url)));
+    }
     elseif (hosting_site_get_domain($holder->title) != $url) {
       form_set_error('parameters][target_domain', t('@domain is an alias of @site, not its main domain. Remove the alias there, or cut over to the main domain instead.', array('@domain' => $url, '@site' => hosting_site_get_domain($holder->title))));
     }
     elseif (!hosting_task_dangerous_task_is_allowed('delete', $holder->nid)) {
       form_set_error('parameters][target_domain', t('@site is guarded against deletion; cutover would need to delete it.', array('@site' => hosting_site_get_domain($holder->title))));
+    }
+    elseif (!hosting_site_address_allowed($params['target_domain'], array('nid' => $holder->nid))) {
+      // example.com/blog is held by the name blog.example.com; this copy would
+      // be served under example.com.
+      form_set_error('parameters][target_domain', t('The domain name @domain is already in use.', array('@domain' => hosting_site_clean_domain($params['target_domain']))));
     }
     elseif (!_hosting_backdrop_may_retire_site($holder, $user)) {
       form_set_error('parameters][target_domain', t('You may not retire @site, and cutover would delete it.', array('@site' => hosting_site_get_domain($holder->title))));
@@ -632,7 +640,7 @@ function hosting_task_backdrop_cutover_form_validate($form, &$form_state) {
   else {
     // Nobody holds the domain: cutover degrades to a plain rename, but the
     // name must still be allowed (not held by a non-site record).
-    if (!hosting_domain_allowed($url)) {
+    if (!hosting_site_address_allowed($params['target_domain'])) {
       form_set_error('parameters][target_domain', t('No site holds @domain but the name is not allowed.', array('@domain' => $url)));
     }
   }
