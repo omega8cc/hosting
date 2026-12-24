@@ -80,7 +80,8 @@ function hosting_api_task_types() {
     'backdrop_d6_upgrade' => $copy,
     'backdrop_cutover' => $cutover,
     'grav_upgrade' => array(),
-    'grav_copy_upgrade' => $copy,
+    // The copy stays on the database server of the site.
+    'grav_copy_upgrade' => array_diff_key($copy, array('new_db_server' => TRUE)),
     'grav_rename' => $rename,
     'grav_cutover' => $cutover,
     'txp_upgrade' => $copy,
@@ -95,7 +96,6 @@ function hosting_api_task_types() {
     ),
     'git-tag' => array(
       'git_ref' => array('parameters][git_ref', 'text'),
-      'reset_hard' => $yes('reset_hard'),
       'push' => $yes('push'),
       'checkout' => $yes('checkout'),
     ),
