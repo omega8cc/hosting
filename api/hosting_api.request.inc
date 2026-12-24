@@ -440,6 +440,13 @@ function hosting_api_resume_sign_in($token) {
     hosting_api_forget($row->tid);
     hosting_api_refuse('signed_out');
   }
+  // Whoever has to have a second step by now, and has none, gets as far here as
+  // in the panel. A new sign-in says what to do.
+  if (function_exists('tfa_basic_tfa_required') && variable_get('tfa_enabled', 0)
+    && tfa_basic_tfa_required($account) && !tfa_basic_enrolled($account)) {
+    hosting_api_forget($row->tid);
+    hosting_api_refuse('signed_out');
+  }
   if (!user_access('use the panel interface')) {
     hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
   }
