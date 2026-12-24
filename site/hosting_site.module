@@ -66,15 +66,7 @@ function hosting_site_menu() {
   $items['hosting/hosting_site_form_check'] = array(
     'page callback' => '_hosting_site_form_check',
     'type' => MENU_CALLBACK,
-    'access arguments' => array('access content'),
-  );
-
-  // Provide autocomplete functionality.
-  $items['hosting/sites/autocomplete'] = array(
-    'title' => 'Autocomplete for sites',
-    'page callback' => 'hosting_site_autocomplete_sites',
-    'access arguments' => array('access content'),
-    'type' => MENU_CALLBACK,
+    'access callback' => '_hosting_site_form_check_access',
   );
 
   $items['node/%node/goto_site'] = array(
@@ -110,47 +102,37 @@ function hosting_site_theme($existing, $type, $theme, $path) {
   return $items;
 }
 
-function _hosting_site_form_check() {
-  $platform = NULL;
-  if (isset($_GET['platform'])) {
-    $platform = $_GET['platform'];
-  }
-  drupal_json_output(
-    hosting_site_available_options($_POST, $platform)
-  );
-  exit();
+/**
+ * The form check answers those who can open the site form.
+ */
+function _hosting_site_form_check_access() {
+  return node_access('create', 'site') || user_access('edit site');
 }
 
 /**
- * Retrieve autocomplete suggestions for site names.
- *
- * @param $string
- *   The typed string so far, as typed in by the user.
- *
- * @return
- *   A list of matching sites in JSON format.
+ * Page callback: the options of the site form for the values sent so far.
  */
-function hosting_site_autocomplete_sites($string) {
-
-  // Fetch the list of matching active sites. Don't use EntityFieldQuery here
-  // as we'd have to load the nodes afterwards to get the field data. db_query()
-  // is much faster as we can get away with only one DB query overall.
-  $query = db_select('node', 'n');
-  $query->join('hosting_site', 's', 's.nid = n.nid');
-  $results = $query->fields('n', array('nid', 'title'))
-    ->condition('n.type', 'site')
-    ->condition('n.title', '%' . db_like($string) . '%', 'LIKE')
-    ->condition('s.status', HOSTING_SITE_DELETED, '!=')
-    ->execute();
-
-  // Save each result to the list.
-  $matches = array();
-  foreach ($results as $row) {
-    $matches[$row->title] = check_plain($row->title);
+function _hosting_site_form_check() {
+  $platform = NULL;
+  if (isset($_GET['platform'])) {
+    $platform = (is_string($_GET['platform']) && ctype_digit($_GET['platform'])) ? $_GET['platform'] : 0;
   }
 
-  // Return the results as a JSON list.
-  drupal_json_output($matches);
+  // The site and the client the answer is about are ones this account may
+  // edit and name.
+  $values = $_POST;
+  $site = (isset($values['nid']) && is_string($values['nid']) && ctype_digit($values['nid'])) ? node_load($values['nid']) : FALSE;
+  if (!$site || $site->type != 'site' || !node_access('update', $site)) {
+    $site = FALSE;
+    unset($values['nid']);
+  }
+  if (function_exists('hosting_client_for_site')) {
+    $client = (isset($values['client']) && is_string($values['client'])) ? hosting_client_for_site($values['client'], $site ? $site->nid : NULL) : FALSE;
+    $values['client'] = $client ? (int) $client->nid : 0;
+  }
+
+  drupal_json_output(hosting_site_available_options($values, $platform));
+  exit();
 }
 
 /**

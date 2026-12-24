@@ -44,6 +44,11 @@ function hosting_task_menu() {
         // Complement the $items array with attributes from the task definition
         // e.g. a custom access callback.
         $items[$path] = array_merge($items[$path], $info);
+        // A callback of its own narrows the common rule, it never replaces it.
+        if (!empty($info['access callback'])) {
+          $items[$path]['access callback'] = 'hosting_task_own_menu_access';
+          $items[$path]['access arguments'] = array(1, $task);
+        }
       }
     }
   }
@@ -397,6 +402,52 @@ function hosting_task_menu_access($node, $task) {
     }
   }
   return FALSE;
+}
+
+/**
+ * Whether the current user may run a task type on a node.
+ *
+ * Asks the task type's own access callback where it has one, and below it, for
+ * every type, access to the node: to edit a platform or server, to see a site
+ * or anything else that has tasks.
+ *
+ * @param object $node
+ *   The site, platform or server.
+ * @param string $task
+ *   The task type.
+ *
+ * @return bool
+ */
+function hosting_task_type_access($node, $task) {
+  if (!is_object($node)) {
+    return FALSE;
+  }
+  $tasks = hosting_available_tasks($node->type);
+  if (empty($tasks[$task]['access callback'])) {
+    return hosting_task_menu_access($node, $task);
+  }
+  $callback = $tasks[$task]['access callback'];
+  return node_access(in_array($node->type, array('platform', 'server')) ? 'update' : 'view', $node)
+    && function_exists($callback) && $callback($node, $task);
+}
+
+/**
+ * Access callback of the pages of task types that bring their own callback.
+ *
+ * A type without a dialog is queued by its link alone, which then carries the
+ * user's token like the links of the other types.
+ */
+function hosting_task_own_menu_access($node, $task) {
+  global $user;
+
+  if (!is_object($node)) {
+    return FALSE;
+  }
+  $tasks = hosting_available_tasks($node->type);
+  if (empty($tasks[$task]['dialog']) && (!isset($_GET['token']) || !drupal_valid_token($_GET['token'], $user->uid))) {
+    return FALSE;
+  }
+  return hosting_task_type_access($node, $task);
 }
 
 /**
@@ -756,6 +807,13 @@ function hosting_add_task($nid, $type, $args = NULL, $status = HOSTING_TASK_QUEU
   // trace: refuse it, so the caller knows to queue it again.
   if (function_exists('hosting_panel_is_moving') && hosting_panel_is_moving()) {
     drupal_set_message(t('The control panel is moving to its new version: the @type task was not queued. Queue it again in a few minutes.', array('@type' => $type)), 'error');
+    return FALSE;
+  }
+
+  // Whoever queues it, a restore or a backup deletion is for the site's own
+  // backups.
+  if (function_exists('hosting_site_task_backups_are_own') && !hosting_site_task_backups_are_own($nid, $type, $args)) {
+    drupal_set_message(t('The @type task was not queued: it has to name a backup of this site.', array('@type' => $type)), 'error');
     return FALSE;
   }
 
@@ -2847,13 +2905,11 @@ function hosting_task_fetch_tasks($rid) {
       $return[$type] = array();
     }
 
-    $access_callback = !empty($hook_task['access callback']) ? $hook_task['access callback'] : 'hosting_task_menu_access';
-
     $task = array();
     $task = array_merge($return[$type], $hook_task);
 
     $allowed = (isset($task['exists']) && !in_array($task['task_status'], array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING))) || !isset($task['exists']);
-    if ($allowed && empty($task['hidden']) && $access_callback($node, $type)) {
+    if ($allowed && empty($task['hidden']) && hosting_task_type_access($node, $type)) {
       $task['task_permitted'] = TRUE;
     }
     else {

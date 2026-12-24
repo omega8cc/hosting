@@ -88,10 +88,40 @@ function _hosting_site_form_pre_render($elements) {
 
 
 /**
+ * Whether an account may put a site on a platform.
+ *
+ * @param object $platform
+ *   The platform node.
+ * @param object $account
+ *   The account, as user_load() gives it.
+ *
+ * @return bool
+ *   TRUE for an enabled platform that is open to every client or to one of the
+ *   account's. A locked platform is not offered to anybody, here as in the
+ *   lists of hosting_get_profile_platforms().
+ */
+function hosting_site_platform_is_open($platform, $account) {
+  if (!is_object($platform) || $platform->type != 'platform') {
+    return FALSE;
+  }
+  if ($platform->platform_status != HOSTING_PLATFORM_ENABLED) {
+    return FALSE;
+  }
+  return !isset($platform->clients) || $account->uid == 1
+    || count(array_intersect(array_keys($account->client_id), $platform->clients)) > 0;
+}
+
+/**
  * Pass in a site node and return an array of valid options for it's fields.
  *
  * Modules can define the hook_hosting_site_options_alter function to modify
  * which fields are available for selection.
+ *
+ * @param object|array $node
+ *   The site.
+ * @param int $platform
+ *   Answer for this platform only. One the current user may not use gives
+ *   empty lists.
  */
 function hosting_site_available_options($node, $platform = NULL) {
   // Cast to object if it's an array.
@@ -115,8 +145,17 @@ function hosting_site_available_options($node, $platform = NULL) {
 
   // Install profiles.
   $profiles = hosting_get_profiles();
-  $platform_profiles = array();
-  foreach ($profiles as $id => $name) {
+  if (!is_null($platform)) {
+    $target = node_load($platform);
+    if (hosting_site_platform_is_open($target, $user)) {
+      $profiles = array_intersect_key($profiles, hosting_get_profiles($target->nid));
+      $return['platform'] = array($platform);
+    }
+    else {
+      $profiles = array();
+    }
+  }
+  foreach (is_null($platform) ? $profiles : array() as $id => $name) {
 
     // Trim down the list of profiles to those that are available and the user has access to
     // XXX This hack (next 22 lines) hides profiles that can't be accessed
@@ -137,19 +176,11 @@ function hosting_site_available_options($node, $platform = NULL) {
                           ':status' => HOSTING_PLATFORM_ENABLED,
                         )
                       );
-    if (is_null($platform)) {
-      $allowed_plats = _hosting_get_allowed_platforms($user->uid);
-    }
-    else {
-      $allowed_plats = array($platform => $platform);
-    }
+    $allowed_plats = _hosting_get_allowed_platforms($user->uid);
     $access_check = FALSE;
 
     foreach ($result as $row) {
-      if (!is_null($platform) && array_key_exists($row->nid, $allowed_plats)) {
-        $platform_profiles[$id] = $name;
-      }
-      elseif (array_key_exists($row->nid, $allowed_plats)) {
+      if (array_key_exists($row->nid, $allowed_plats)) {
         $access_check = TRUE;
       }
       // Open access if no platform access has been set.
@@ -167,32 +198,24 @@ function hosting_site_available_options($node, $platform = NULL) {
       unset($profiles[$id]);
     }
   }
-  if (!is_null($platform)) {
-    $profiles = $platform_profiles;
-  }
   reset($profiles);
   $return['profile'] = array_keys($profiles);
 
-  if (!isset($node->profile)) {
+  if (!is_null($platform)) {
+    $node->profile = $return['profile'] ? $return['profile'][0] : NULL;
+  }
+  elseif (!isset($node->profile)) {
     $node->profile = hosting_get_default_profile($return['profile'][0]);
   }
 
   // Filter the available platforms based on which clients the user has access to.
-  if (!is_null($platform)) {
-    $node->profile = $return['profile'][0];
-    $return['platform'] = array($platform);
-  }
-  else {
+  if (is_null($platform)) {
     $options = array();
     $platforms = hosting_get_profile_platforms($node->profile, isset($node->check_profile_migrations) ? $node->check_profile_migrations : FALSE);
     if (count($platforms)) {
       foreach ($platforms as $nid => $title) {
-        $platform = node_load($nid);
-
-        if ($platform->platform_status != HOSTING_PLATFORM_LOCKED || user_access('create sites on locked platforms')) {
-          if (!isset($platform->clients) || count(array_intersect(array_keys($user->client_id), $platform->clients)) || $user->uid == 1) {
-            $options[] = $nid;
-          }
+        if (hosting_site_platform_is_open(node_load($nid), $user)) {
+          $options[] = $nid;
         }
       }
 
@@ -201,10 +224,12 @@ function hosting_site_available_options($node, $platform = NULL) {
   }
 
   if (!isset($node->platform) || !in_array($node->platform, $return['platform'])) {
-    $node->platform = $return['platform'][0];
+    $node->platform = $return['platform'] ? $return['platform'][0] : NULL;
   }
 
-  $return['site_language'] = array_keys((array) hosting_get_profile_languages($node->profile, $node->platform));
+  if (is_null($platform) || $return['platform']) {
+    $return['site_language'] = array_keys((array) hosting_get_profile_languages($node->profile, $node->platform));
+  }
 
   drupal_alter('hosting_site_options', $return, $node);
 
@@ -378,7 +403,6 @@ function hosting_site_language_callback($form, &$form_state) {
  * Implements hook_validate().
  */
 function hosting_site_validate($node, &$form) {
-  global $user;
   $valid_options = hosting_site_available_options($node);
 
   // Domain names are case-insensitive, set to lower case.
@@ -394,22 +418,17 @@ function hosting_site_validate($node, &$form) {
     form_set_error("title", t('The url your provided is @long character(s) too long. Please shorten.', array('@long' => $long)));
   }
 
-  if (isset($node->new_client) && !$node->new_client) {
-    $client = hosting_get_client($node->client);
-    if (!$node->client || !$client) {
-      form_set_error('client', t('Please fill in a valid client'));
+  // The signup form sets new_client and makes the client with the site.
+  if (empty($node->new_client) && function_exists('hosting_client_for_site')) {
+    $client = empty($node->client) ? FALSE : hosting_client_for_site($node->client, isset($node->nid) ? $node->nid : NULL);
+    if ($client) {
+      $node->client = (int) $client->nid;
     }
-    if (!user_access('administer clients') && !array_key_exists($client->nid, hosting_get_client_from_user($user->uid))) {
-      form_set_error('client', t('Access denied to client @client', array('@client' => $client->title)));
+    else {
+      // Nothing below may answer for a client that was refused.
+      $node->client = NULL;
+      form_set_error('client', hosting_client_site_refusal());
     }
-    $node->client = $client->nid;
-  }
-  elseif (!isset($node->new_client) && !empty($node->client)
-    && function_exists('hosting_get_client') && !hosting_get_client($node->client)) {
-    // The site form's client field is free text, and the check above runs
-    // only for forms that set new_client: an unknown name reached
-    // hosting_site_insert() and failed there on a NULL client.
-    form_set_error('client', t('Please fill in a valid client'));
   }
 
   // TODO: maybe we should allow creation of sites that conflict with HOSTING_SITE_DISABLED (which would then need to be renamed before being re-enabled)

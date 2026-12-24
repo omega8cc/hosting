@@ -104,20 +104,26 @@ function hosting_task_migrate_form_validate($form, &$form_state) {
     }
   }
 
-  if (!isset($form_state['values']['parameters']['target_platform'])) {
+  $target = isset($form_state['values']['parameters']['target_platform']) ? $form_state['values']['parameters']['target_platform'] : '';
+  if (!is_scalar($target) || !strlen($target)) {
     form_set_error('parameters][target_platform', t("You have no target platform specified."));
+    return;
   }
-
-  if ($form_state['values']['parameters']['target_platform'] != $site->platform) {
+  if (!hosting_migrate_target_is_offered($site, $target)) {
+    form_set_error('parameters][target_platform', t("This site cannot go to the platform you have chosen. Please choose one from the list."));
+    return;
+  }
+  if ($target != $site->platform) {
     $migrate_possible = TRUE;
   }
 
-
-  if ($form_state['values']['parameters']['new_db_server'] != $site->db_server) {
+  $db_server = isset($form_state['values']['parameters']['new_db_server']) ? $form_state['values']['parameters']['new_db_server'] : $site->db_server;
+  if ($db_server != $site->db_server) {
+    if (!is_scalar($db_server) || !array_key_exists($db_server, hosting_migrate_db_servers($site))) {
+      form_set_error('parameters][new_db_server', t("This site cannot go to the database server you have chosen. Please choose one from the list."));
+    }
     $migrate_possible = TRUE;
   }
-
-
 
   if (!$migrate_possible) {
     form_set_error('parameters][target_platform', t("To migrate a site you need to modify at least one of the following fields: Domain name, Platform or Database server"));
@@ -136,12 +142,83 @@ function hosting_migrate_theme($existing, $type, $theme, $path) {
 }
 
 /**
+ * The platforms a site can be migrated or cloned to by the current user.
+ *
+ * What the form shows and what its validation accepts, for any other caller
+ * as well.
+ *
+ * @param object $site
+ *   The site node.
+ * @param int $only
+ *   Answer for this platform alone, without comparing the others.
+ *
+ * @return array
+ *   By platform nid, the site's own platform first unless it is locked:
+ *   'current' says that it is that one, 'instance' is the profile instance the
+ *   site is compared with, 'status' the outcome of the comparison and
+ *   'possible' whether the site can go there.
+ *
+ * @see hosting_package_comparison()
+ */
+function hosting_migrate_targets($site, $only = NULL) {
+  $targets = array();
+
+  // Don't show the current platform if it's locked
+  if ((!isset($only) || $only == $site->platform) && !_hosting_platform_is_locked($site->platform)) {
+    $targets[$site->platform] = array('current' => TRUE, 'instance' => NULL, 'status' => array(), 'possible' => TRUE);
+  }
+  if (isset($only) && $only == $site->platform) {
+    return $targets;
+  }
+
+  $node = clone $site;
+  $node->check_profile_migrations = TRUE;
+  $valid_options = hosting_site_available_options($node);
+
+  $site_profile = node_load($site->profile);
+
+  $instances = hosting_package_instances_load(
+    array('r.type' => 'platform', 'n.nid' => $site->profile, 'h.status' => HOSTING_PLATFORM_ENABLED, 'platform_own' => TRUE));
+
+  // In the list of possible targets, we also include install profiles on platforms that
+  // USED to be named the same as our current install profile. Such as the d6 -> d7 rename
+  // of the default profile to standard.
+  $instances = array_merge($instances, hosting_package_instances_load(
+    array('r.type' => 'platform', 'p.old_short_name' => $site_profile->short_name, 'platform_own' => TRUE)));
+
+  foreach ($instances as $instance) {
+    if ($instance->rid == $site->platform || (isset($only) && $instance->rid != $only)
+      || !in_array($instance->rid, $valid_options['platform'])) {
+      continue;
+    }
+    $status = hosting_package_comparison($site->nid, $instance->iid, 'site', 'profile');
+    $targets[$instance->rid] = array('current' => FALSE, 'instance' => $instance->iid, 'status' => $status, 'possible' => !$status['error']);
+  }
+  return $targets;
+}
+
+/**
+ * Whether the current user can migrate or clone a site to a platform.
+ */
+function hosting_migrate_target_is_offered($site, $platform) {
+  if (!is_int($platform) && !(is_string($platform) && ctype_digit($platform))) {
+    return FALSE;
+  }
+  $targets = hosting_migrate_targets($site, (int) $platform);
+  return !empty($targets[(int) $platform]['possible']);
+}
+
+/**
+ * The database servers a site can be migrated or cloned to.
+ */
+function hosting_migrate_db_servers($site) {
+  return hosting_get_servers('db');
+}
+
+/**
  * Implements hook_form().
  */
 function hosting_task_migrate_form($node) {
-  $node->check_profile_migrations =  TRUE;
-  $valid_options = hosting_site_available_options($node);
-
   $form['new_uri'] = array(
     '#title' => t('Domain name'),
     '#description' => t("Changing the domain name when migrating effectively 'renames' the site."),
@@ -158,7 +235,7 @@ function hosting_task_migrate_form($node) {
     '#default_value' => hosting_site_clean_domain($node->title),
   );
 
-  $db_servers = hosting_get_servers('db');
+  $db_servers = hosting_migrate_db_servers($node);
   if (count($db_servers) > 1) {
     $form['new_db_server'] = array(
       '#type' => 'radios',
@@ -176,66 +253,42 @@ function hosting_task_migrate_form($node) {
     );
   }
 
-
-  $packages = array();
-
-  $site_profile = node_load($node->profile);
-
-  $profile_platform_instances = hosting_package_instances_load(
-    array('r.type' => 'platform', 'n.nid' => $node->profile, 'h.status' => HOSTING_PLATFORM_ENABLED, 'platform_own' => TRUE));
-
-  // In the list of possible targets, we also include install profiles on platforms that
-  // USED to be named the same as our current install profile. Such as the d6 -> d7 rename
-  // of the default profile to standard.
-  $profile_platform_instances = array_merge($profile_platform_instances, hosting_package_instances_load(
-    array('r.type' => 'platform', 'p.old_short_name' => $site_profile->short_name, 'platform_own' => TRUE)));
-
-  $site_platform = node_load($node->platform);
-  $has_platform_available = FALSE;
-
-  // Don't show the current platform if it's locked
-  if (!_hosting_platform_is_locked($node->platform)) {
-    $form[$node->platform]['target_platform'] = array(
+  $targets = hosting_migrate_targets($node);
+  foreach ($targets as $nid => $target) {
+    $platform = node_load($nid);
+    $form[$nid]['target_platform'] = array(
       '#type' => 'radio',
-      '#title' => check_plain($site_platform->title),
-      "#return_value" => $node->platform,
-      "#default_value" => $node->platform,
-      '#description' => t("Current platform"),
+      '#title' => check_plain($platform->title),
+      '#return_value' => $nid,
       '#parents' => array('parameters', 'target_platform'),
     );
-    $has_platform_available = TRUE;
-  }
-  foreach ($profile_platform_instances as $profile_instance) {
-    if (($profile_instance->rid != $node->platform) && (in_array($profile_instance->rid, $valid_options['platform']))) {
-      $status = hosting_package_comparison($node->nid, $profile_instance->iid, 'site', 'profile');
+    if ($target['current']) {
+      $form[$nid]['target_platform']['#default_value'] = $nid;
+      $form[$nid]['target_platform']['#description'] = t("Current platform");
+      continue;
+    }
 
-      $description = t("Upgrades: !upgrades, Warnings: !missing, Errors: !errors | <a href='!url' class='hosting-package-comparison-link'>Compare platforms</a>",
-        array(
+    $status = $target['status'];
+    $description = t("Upgrades: !upgrades, Warnings: !missing, Errors: !errors | <a href='!url' class='hosting-package-comparison-link'>Compare platforms</a>",
+      array(
         '!upgrades' => $status['upgrade'],
         '!missing' => $status['missing'] + $status['downgrade'],
         '!errors' => $status['error'],
-        '!url' => url('hosting/migrate/compare/' . $node->nid . '/' . $profile_instance->iid),
+        '!url' => url('hosting/migrate/compare/' . $node->nid . '/' . $target['instance']),
       )
-        );
-      if (!empty($status['ambiguous'])) {
-        $description .= ' ' . t('Not comparable: @why, so these counts may mix the two.', array('@why' => isset($status['ambiguous_why']) ? $status['ambiguous_why'] : t('two package records share one number')));
-      }
-      $platform = node_load($profile_instance->rid);
-
-      $form[$platform->nid]['target_platform'] = array(
-        '#type' => 'radio',
-        '#title' => check_plain($platform->title),
-        '#parents' => array('parameters', 'target_platform'),
-        "#return_value" => $platform->nid,
-        '#description' => $description,
-      );
-      if ($status['error']) {
-        $form[$platform->nid]['target_platform']['#disabled'] = TRUE;
-      }
-      $has_platform_available = TRUE;
+    );
+    if (!empty($status['ambiguous'])) {
+      $description .= ' ' . t('Not comparable: @why, so these counts may mix the two.', array('@why' => isset($status['ambiguous_why']) ? $status['ambiguous_why'] : t('two package records share one number')));
+    }
+    $form[$nid]['target_platform']['#description'] = $description;
+    if (!$target['possible']) {
+      // The attribute, not #disabled: the radios are one value, and a first
+      // one that takes no input would empty the choice made in the others.
+      // The validation refuses this platform.
+      $form[$nid]['target_platform']['#attributes'] = array('disabled' => 'disabled');
     }
   }
-  if (!$has_platform_available) {
+  if (!$targets) {
     form_set_error('parameters][target_platform', t("You have no platform available as target. Are they locked?"));
   }
   $form['#node'] = $node;

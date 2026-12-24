@@ -509,6 +509,32 @@ function hosting_panel_is_moving() {
 }
 
 /**
+ * Why the panel takes no change now, as one word, or ''.
+ *
+ * One answer for whatever asks before it changes something, so a page, a
+ * command and an interface refuse for the same reasons. The caller words it.
+ * Reading is not refused here.
+ *
+ * @return string
+ *   'moving' while an upgrade moves the panel to a new platform, 'standby' on
+ *   a server whose database takes no writes, 'maintenance' while the panel is
+ *   in maintenance mode, or '' when it takes changes.
+ */
+function hosting_panel_write_refusal() {
+  if (hosting_panel_is_moving()) {
+    return 'moving';
+  }
+  // A standby copy of a server takes no writes of its own.
+  if (db_driver() === 'mysql' && (int) db_query('SELECT @@global.read_only')->fetchField() === 1) {
+    return 'standby';
+  }
+  if (variable_get('maintenance_mode', 0)) {
+    return 'maintenance';
+  }
+  return '';
+}
+
+/**
  * Implements hook_menu_site_status_alter().
  *
  * The migrate puts the panel under maintenance, which its administrators
@@ -2065,7 +2091,9 @@ function hosting_modules_disabled($modules) {
   $features = hosting_get_features();
   $disable = array();
   foreach ($features as $feature => $info) {
-    if (in_array($info['module'], $modules) && variable_get('hosting_feature_' . $feature, TRUE)) {
+    // Whatever the feature's variable says: the form saves "off" for one that
+    // is on only because another feature needs it.
+    if (in_array($info['module'], $modules)) {
       $disable[$info['module']] = $feature;
     }
   }

@@ -108,6 +108,42 @@ function hosting_site_get_backups($nid) {
 
 
 /**
+ * The backups a task names that are recorded as backups of its site.
+ *
+ * @param int $nid
+ *   The nid of the site.
+ * @param array $named
+ *   File paths by backup ID, as a backup-delete task has them.
+ *
+ * @return array
+ *   Those of them that are recorded so, both ID and path.
+ */
+function hosting_site_own_backups($nid, $named) {
+  return array_intersect_assoc((array) $named, hosting_site_get_backups($nid));
+}
+
+/**
+ * Whether the backups a task names are the site's own.
+ *
+ * Asked for every task as it is queued; the runner asks again as it starts.
+ *
+ * @return bool
+ *   TRUE for a task that names no backup to restore or delete.
+ */
+function hosting_site_task_backups_are_own($nid, $type, $args) {
+  if ($type == 'restore') {
+    $backups = hosting_site_get_backups($nid);
+    return isset($args['bid']) && is_scalar($args['bid']) && isset($backups[$args['bid']]);
+  }
+  if ($type == 'backup-delete') {
+    // A backup left unticked has 0 for its path.
+    $named = array_filter((array) $args);
+    return $named && count($named) == count(hosting_site_own_backups($nid, $named));
+  }
+  return TRUE;
+}
+
+/**
  * Retrieve a list of backup generated for a site.
  *
  * @param site

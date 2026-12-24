@@ -51,7 +51,15 @@ function hosting_site_hosting_quota_resource_render($resource, $usage) {
  * Check for quotas and return an appropriate error message to the site creation form.
  */
 function hosting_site_quota_exceeded($node) {
-  $client = hosting_get_client_by_uname($node->client);
+  // The client as the site will have it: a nid or a title. Callers that give
+  // the internal name still find theirs.
+  $client = empty($node->client) ? FALSE : hosting_get_client($node->client);
+  if (!$client && !empty($node->client)) {
+    $client = hosting_get_client_by_uname($node->client);
+  }
+  if (!$client) {
+    return FALSE;
+  }
   $client = node_load($client->nid, NULL, TRUE);
   $under_quota = hosting_quota_check($client->nid, 'sites');
   $limit = $client->quota['sites']['limit'];

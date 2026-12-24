@@ -1,0 +1,177 @@
+<?php
+/**
+ * @file
+ * Signing in and out through the panel interface.
+ */
+
+/**
+ * POST session: a name, a password and the visitor's address for a token.
+ *
+ * The token is shown this once. The table keeps only its hash.
+ */
+function hosting_api_session_start($request) {
+  $body = $request['body'];
+  $fields = array();
+  foreach (array('name', 'password', 'address') as $name) {
+    if (!isset($body[$name]) || !is_string($body[$name]) || trim($body[$name]) === '') {
+      $fields[$name] = 'This field is needed.';
+    }
+  }
+  if (!isset($fields['address']) && !filter_var($body['address'], FILTER_VALIDATE_IP)) {
+    $fields['address'] = 'This is not an IP address.';
+  }
+  if (!isset($fields['name']) && !drupal_validate_utf8($body['name'])) {
+    $fields['name'] = 'This is not a user name.';
+  }
+  if ($fields) {
+    hosting_api_refuse('invalid', '', $fields);
+  }
+
+  // A sign-in writes its row and counts failed attempts: without either there
+  // is none.
+  if (hosting_panel_write_refusal() === 'standby') {
+    hosting_api_refuse('standby');
+  }
+  hosting_api_check_second_factor();
+  hosting_api_believe_address($body['address']);
+  if (drupal_is_denied(ip_address())) {
+    // An address this panel blocks never sees its login form either.
+    hosting_api_refuse('sign_in_failed');
+  }
+
+  $uid = hosting_api_check_password($body['name'], $body['password']);
+  $account = hosting_api_act_as($uid);
+  if (!$account) {
+    // Blocked: the right password does not say so to a stranger.
+    hosting_api_refuse('sign_in_failed');
+  }
+  if (!user_access('use the panel interface')) {
+    hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
+  }
+  hosting_api_check_open_for_person(TRUE);
+
+  $token = bin2hex(drupal_random_bytes(32));
+  $row = (object) array(
+    'token_hash' => hash_hmac('sha256', $token, hosting_api_box_key()),
+    'uid' => $account->uid,
+    'fingerprint' => hosting_api_fingerprint($account),
+    'created' => REQUEST_TIME,
+    'used' => REQUEST_TIME,
+  );
+  drupal_write_record('hosting_api_token', $row);
+
+  // As Drupal does at every sign-in: a one-time login link sent before it
+  // stops working.
+  db_update('users')
+    ->fields(array('login' => REQUEST_TIME, 'access' => REQUEST_TIME))
+    ->condition('uid', $account->uid)
+    ->execute();
+  watchdog('user', 'Session opened for %name through the panel interface.', array('%name' => $account->name));
+
+  return array('token' => $token) + hosting_api_session_facts($account, $row);
+}
+
+/**
+ * GET session: who is signed in.
+ */
+function hosting_api_session_read($request) {
+  return hosting_api_session_facts($GLOBALS['user'], $request['sign_in']);
+}
+
+/**
+ * POST session/end: signs out. The token opens nothing afterwards.
+ */
+function hosting_api_session_end($request) {
+  if (hosting_panel_write_refusal() === 'standby') {
+    // The row would stay, and with it the sign-in.
+    hosting_api_refuse('standby');
+  }
+  db_delete('hosting_api_token')->condition('tid', $request['sign_in']->tid)->execute();
+  watchdog('user', 'Session closed for %name through the panel interface.', array('%name' => $GLOBALS['user']->name));
+  return array('signed_out' => TRUE);
+}
+
+/**
+ * What a person is told about their own account and sign-in.
+ */
+function hosting_api_session_facts($account, $sign_in) {
+  module_load_include('inc', 'hosting_api', 'hosting_api.read');
+  $clients = array();
+  foreach (array_keys(hosting_get_client_from_user($account->uid)) as $nid) {
+    $client = hosting_api_reference($nid);
+    if ($client) {
+      $client['nid'] = (int) $nid;
+      $clients[] = $client;
+    }
+  }
+  return array(
+    'user' => array(
+      'uid' => (int) $account->uid,
+      'name' => $account->name,
+      'mail' => $account->mail,
+    ),
+    // The person's own clients.
+    'clients' => $clients,
+    // Which of the panel's lists are open to this person.
+    'may' => array(
+      'list_sites' => user_access('view site'),
+      'list_tasks' => user_access('access task logs'),
+    ),
+    'signed_in' => (int) $sign_in->created,
+    'ends_without_a_call' => (int) $sign_in->used + HOSTING_API_IDLE,
+    'ends_at_the_latest' => (int) $sign_in->created + HOSTING_API_TOTAL,
+  );
+}
+
+/**
+ * Checks a name and a password as the panel's login form does.
+ *
+ * The one place of the interface where a password is checked. It runs Drupal's
+ * own steps of that form, so the attempts of both are counted together, stop
+ * at the same limits and are logged alike. Call hosting_api_believe_address()
+ * first, or every visitor counts as one.
+ *
+ * @return int
+ *   The account's number; whether it is blocked is for the caller to see.
+ */
+function hosting_api_check_password($name, $password) {
+  $state = array('values' => array('name' => $name, 'pass' => $password));
+  user_login_authenticate_validate(array(), $state);
+  user_login_final_validate(array(), $state);
+  // The form's own words, with links to its pages, are not for this answer.
+  form_clear_error();
+  drupal_get_messages();
+  if (!empty($state['uid'])) {
+    return (int) $state['uid'];
+  }
+  hosting_api_refuse(isset($state['flood_control_triggered']) ? 'too_many_attempts' : 'sign_in_failed');
+}
+
+/**
+ * Takes the visitor's address from the program that called.
+ *
+ * Every call comes from the server itself; only the program knows whose
+ * browser is behind it, and its key is why it is believed.
+ */
+function hosting_api_believe_address($address) {
+  $kept = &drupal_static('ip_address');
+  // In the one spelling a web server gives an address: an IPv4 address written
+  // as IPv6 is an IPv4 address.
+  $packed = inet_pton($address);
+  if (strlen($packed) == 16 && strpos($packed, str_repeat("\0", 10) . "\xff\xff") === 0) {
+    $packed = substr($packed, 12);
+  }
+  $kept = inet_ntop($packed);
+}
+
+/**
+ * Refuses every sign-in on a panel that asks for a second step.
+ *
+ * This module cannot check one, and it must not be the way around it: until
+ * it can, nobody signs in here, with a second step set up or not.
+ */
+function hosting_api_check_second_factor() {
+  if (module_exists('tfa')) {
+    hosting_api_refuse('second_factor_needed');
+  }
+}

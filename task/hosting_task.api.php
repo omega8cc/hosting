@@ -29,6 +29,8 @@
  *      task will still be available for execution by the front-end however.
  *   - 'access callback' (optional) An access callback to determine if the user
  *      can access the task, defaults to 'hosting_task_menu_access'.
+ *      A callback of your own is asked on top of access to the node (to view a
+ *      site, to update a platform or server), never in place of it.
  *   - 'provision_save' (optional, defaults to FALSE) A flag that tells
  *      provision that a "provision-save" command needs to happen before this
  *      task can be run, used for tasks like Verify, Install, and Import.
