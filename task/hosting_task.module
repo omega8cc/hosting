@@ -76,8 +76,7 @@ function hosting_task_menu() {
     'type' => MENU_CALLBACK,
   );
 
-  // Custom path to task node views for overlay.
-  // See hosting_task_overlay_paths().
+  // The task's log page, where the lists' View buttons lead.
   $items['hosting/task/%node'] = array(
     'page callback' => 'node_page_view',
     'page arguments' => array(2),
@@ -811,7 +810,6 @@ function hosting_add_task($nid, $type, $args = NULL, $status = HOSTING_TASK_QUEU
  * Implements hook_form().
  */
 function hosting_task_confirm_form($form, $form_state, $node, $task) {
-  drupal_add_js(drupal_get_path('module', 'hosting_task') . '/hosting_task.js');
   $tasks = hosting_available_tasks($node->type);
 
   if (!isset($tasks[$task]['dialog']) || !$tasks[$task]['dialog']) {
@@ -854,14 +852,7 @@ function hosting_task_confirm_form($form, $form_state, $node, $task) {
   }
   $question = t('Are you sure you want to run "@task" on @object?', array('@task' => $tasks[$task]['title'], '@object' => $node->title));
   $path = !empty($_REQUEST['destination']) ? $_REQUEST['destination'] : 'node/' . $node->nid;
-  $form = confirm_form($form, $question, $path, '', $tasks[$task]['title']);
-
-  // Add an extra class to the actions to allow us to
-  // disable the cancel link via javascript for the modal dialog.
-  $form['actions']['#prefix'] = '<div id="hosting-task-confirm-form-actions" class="container-inline">';
-  $form['actions']['#suffix'] = '</div>';
-
-  return $form;
+  return confirm_form($form, $question, $path, '', $tasks[$task]['title']);
 }
 
 /**
@@ -923,10 +914,6 @@ function hosting_task_confirm_form_submit($form, &$form_state) {
 
   // Redirect the user back to the originating node.
   $form_state['redirect'] = 'node/' . $values['nid'];
-
-  if (module_exists('overlay')) {
-    overlay_close_dialog();
-  }
 }
 
 /**
@@ -1885,9 +1872,6 @@ function hosting_task_retry_form($form, $form_state, $nid) {
  */
 function hosting_task_retry_form_submit($form, &$form_state) {
   hosting_task_retry($form_state['values']['task']);
-  if (module_exists('overlay')) {
-    overlay_close_dialog();
-  }
 }
 
 /**
@@ -1935,9 +1919,6 @@ function hosting_task_update_status_form_submit($form, &$form_state) {
     return;
   }
   hosting_task_update_status($task);
-  if (module_exists('overlay')) {
-    overlay_close_dialog();
-  }
   if (module_exists('hosting_queued')) {
     // Release the hosting_queued lock.
     // Cannot use lock release because it uses semaphore value, which only works in a single request.
@@ -2055,9 +2036,6 @@ function hosting_task_view($node, $view_mode, $langcode = NULL) {
         ),
         'fragment' => 'warning',
       );
-      if (module_exists('overlay') && overlay_get_mode() == 'child') {
-        $url_options['query'] = array('render' => 'overlay');
-      }
       $node->content['jump-link-warning'] = array(
         '#markup' => '<div>' . l(t('Jump to first warning'), request_path(), $url_options) . '</div>',
         '#weight' => 8,
@@ -2098,7 +2076,7 @@ function _hosting_task_log_table($node, $last_position = 0) {
     $row_count = -1;
     foreach ($result as $entry) {
       if (strlen($entry->message) > 200) {
-        $summary = "<span class='hosting-task-summary'>" . filter_xss(substr($entry->message, 0, 75), array()) . "... <a href='javascript:void(0)' class='hosting-summary-expand modalframe-exclude'>(" . t('Expand') . ')</a></span>';
+        $summary = "<span class='hosting-task-summary'>" . filter_xss(substr($entry->message, 0, 75), array()) . "... <a href='javascript:void(0)' class='hosting-summary-expand'>(" . t('Expand') . ')</a></span>';
         $message = $summary . "<span class='hosting-task-full'><pre>" . filter_xss($entry->message) . '</pre></span>';
       }
       else {
@@ -2941,18 +2919,18 @@ function hosting_task_views_api() {
 }
 
 /**
- * Implements hook_overlay_paths().
+ * Implements hook_preprocess_node().
+ *
+ * The log page at hosting/task/N has the task's title as its page title. Core
+ * takes a node for the page's own at node/N alone and would print it again.
  */
-function hosting_task_overlay_paths() {
-  $paths = array(
-    'hosting/task/*' => array(
-      'width' => '80%',
-    ),
-    'hosting_confirm/*' => array(
-      'width' => 600,
-    ),
-  );
-  return $paths;
+function hosting_task_preprocess_node(&$variables) {
+  if ($variables['node']->type == 'task' && $variables['view_mode'] == 'full') {
+    $shown = menu_get_object('node', 2);
+    if ($shown && $shown->nid == $variables['node']->nid) {
+      $variables['page'] = TRUE;
+    }
+  }
 }
 
 /**

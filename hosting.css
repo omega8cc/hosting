@@ -252,8 +252,7 @@ div.hosting-site-field-description {
  * Overlay
  */
 
-.ui-dialog-overlay, 
-.hosting-overlay { 
+.hosting-overlay {
   background:transparent url(images/overlay.png) repeat 0 0;
   position: absolute;
   display:block;
@@ -276,7 +275,6 @@ div.hosting-site-field-description {
 }
 
 div#hosting-task-list, div.view-hosting-task-list .view-content { position: relative }
-div.modalframe-page-wrapper { background: white }
 
 
 /**
