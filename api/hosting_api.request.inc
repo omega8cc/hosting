@@ -86,7 +86,8 @@ function hosting_api_codes() {
 /**
  * Every address of the interface.
  *
- * Keyed by method and path, where % is the number of a node. Each names:
+ * Keyed by method and path, where % is a number: of a node, or behind
+ * "backups" of a backup. Each names:
  * - file: the include file that holds the callback, hosting_api.<file>.inc.
  * - callback: gets the request and returns the data of the answer.
  * - query, body: the fields it takes. Any other is refused by its name.
@@ -94,9 +95,10 @@ function hosting_api_codes() {
  * - always: TRUE where it answers whatever the panel's state is.
  * - in maintenance: TRUE where it answers to everybody signed in while the
  *   panel is in maintenance mode.
- * - write: the type of node it makes or changes. Such a call needs a request
- *   key and goes through hosting_api_write(), one at a time for each such thing:
- *   the node its path names or, without one, the person's account.
+ * - write: the type of node its path names, or 'account' where it names none.
+ *   Such a call needs a request key and goes through hosting_api_write(), one at
+ *   a time for each such thing.
+ * - asks password: TRUE where the current password is among what is sent.
  */
 function hosting_api_routes() {
   // What a site has. Which of them a person may set is for the site form.
@@ -110,14 +112,25 @@ function hosting_api_routes() {
     'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
     'GET sites' => array('file' => 'read', 'callback' => 'hosting_api_read_sites', 'query' => array('after')),
-    'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'site'),
+    'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'account'),
     'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site'),
     'POST sites/%' => array('file' => 'site', 'callback' => 'hosting_api_site_edit', 'body' => array_merge(array('revision'), $site), 'write' => 'site'),
     'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after')),
+    'POST sites/%/backups/%/export' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export', 'write' => 'site'),
+    'POST sites/%/backups/%/export/remove' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export_remove', 'write' => 'site'),
+    'GET sites/%/backups/%/file' => array('file' => 'backup', 'callback' => 'hosting_api_backup_read', 'query' => array('from')),
+    'GET sites/%/tasks/available' => array('file' => 'task', 'callback' => 'hosting_api_task_available', 'query' => array('type')),
+    'POST sites/%/tasks' => array('file' => 'task', 'callback' => 'hosting_api_task_queue', 'body' => array('type', 'arguments'), 'write' => 'site'),
+    'GET sites/%/options/migrate' => array('file' => 'task', 'callback' => 'hosting_api_task_targets'),
+    'POST sites/%/login-link' => array('file' => 'task', 'callback' => 'hosting_api_task_login_link', 'write' => 'site'),
     'GET options/site' => array('file' => 'site', 'callback' => 'hosting_api_site_options', 'query' => array('profile', 'platform')),
     'GET tasks' => array('file' => 'read', 'callback' => 'hosting_api_read_tasks', 'query' => array('after', 'site')),
     'GET tasks/%' => array('file' => 'read', 'callback' => 'hosting_api_read_task'),
     'GET tasks/%/log' => array('file' => 'read', 'callback' => 'hosting_api_read_task_log', 'query' => array('after')),
+    'POST tasks/%/cancel' => array('file' => 'task', 'callback' => 'hosting_api_task_cancel', 'write' => 'task'),
+    'POST tasks/%/retry' => array('file' => 'task', 'callback' => 'hosting_api_task_retry', 'write' => 'task'),
+    'POST account/password' => array('file' => 'account', 'callback' => 'hosting_api_account_password', 'body' => array('current', 'password'), 'write' => 'account', 'asks password' => TRUE),
+    'POST account/email' => array('file' => 'account', 'callback' => 'hosting_api_account_email', 'body' => array('current', 'mail'), 'write' => 'account', 'asks password' => TRUE),
   );
 }
 
@@ -437,14 +450,14 @@ function hosting_api_resume_sign_in($token) {
   }
   // Another password, set in the panel or by Drush, is another stored hash.
   if (!$account || !hash_equals($row->fingerprint, hosting_api_fingerprint($account))) {
-    hosting_api_forget($row->tid);
+    hosting_api_forget($row);
     hosting_api_refuse('signed_out');
   }
   // Whoever has to have a second step by now, and has none, gets as far here as
   // in the panel. A new sign-in says what to do.
   if (function_exists('tfa_basic_tfa_required') && variable_get('tfa_enabled', 0)
     && tfa_basic_tfa_required($account) && !tfa_basic_enrolled($account)) {
-    hosting_api_forget($row->tid);
+    hosting_api_forget($row);
     hosting_api_refuse('signed_out');
   }
   if (!user_access('use the panel interface')) {
@@ -480,7 +493,7 @@ function hosting_api_act_as($uid) {
   }
   drupal_save_session(FALSE);
   $GLOBALS['user'] = $account;
-  foreach (array('user_access', 'node_access', 'node_access_view_all_nodes', 'hosting_client_node_grants') as $kept) {
+  foreach (array('user_access', 'user_role_permissions', 'node_access', 'node_access_grants', 'node_access_view_all_nodes', 'hosting_client_node_grants') as $kept) {
     drupal_static_reset($kept);
   }
   return $account;
@@ -497,11 +510,12 @@ function hosting_api_fingerprint($account) {
 }
 
 /**
- * Forgets one sign-in.
+ * Forgets one sign-in, as it was read: a new password of the same moment has
+ * given its row to a new token.
  */
-function hosting_api_forget($tid) {
+function hosting_api_forget($row) {
   try {
-    db_delete('hosting_api_token')->condition('tid', $tid)->execute();
+    db_delete('hosting_api_token')->condition('tid', $row->tid)->condition('token_hash', $row->token_hash)->execute();
   }
   catch (PDOException $e) {
     // A database that takes no writes. The row opens nothing: whoever found it

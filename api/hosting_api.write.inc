@@ -27,10 +27,17 @@ define('HOSTING_API_WRITES', 60);
 define('HOSTING_API_WRITES_WINDOW', 300);
 
 /**
+ * The most tries at an account's current password, and over how many seconds.
+ */
+define('HOSTING_API_TRIES', 10);
+define('HOSTING_API_TRIES_WINDOW', 3600);
+
+/**
  * Makes a change: the callback of a route that has "write" in it.
  *
  * The callback gets the request and returns an array with:
  * - data: the data of the answer. Nothing secret: it is stored.
+ * - once: what is given in this answer alone and stored nowhere, if anything.
  * - object, task: the nodes the change made or changed, for the record.
  * It refuses or throws for anything else, and then nothing of it stays.
  *
@@ -49,15 +56,22 @@ function hosting_api_write($route, $request) {
     'created' => REQUEST_TIME,
   );
   hosting_api_check_takes_changes();
-  if ($request['args']) {
+  $lock = 'hosting_api:account:' . $uid;
+  $read = array();
+  if ($route['write'] !== 'account') {
     // A thing this person may not see is not there, whoever works on it.
     module_load_include('inc', 'hosting_api', 'hosting_api.read');
-    hosting_api_node($request['args'][0], $route['write']);
+    $node = hosting_api_node($request['args'][0], $route['write']);
+    // A task goes with what it is for: both queue tasks for that.
+    $read = $node->type === 'task' ? array($node->rid, $node->nid) : array($node->nid);
+    $lock = 'hosting_api:object:' . $read[0];
   }
-
-  $lock = 'hosting_api:' . ($request['args'] ? $route['write'] . ':' . $request['args'][0] : 'account:' . $uid);
   hosting_api_lock($lock);
   try {
+    // Another change may have come first while this one waited: the person, the
+    // sign-in, who may see what and the thing itself are read as they are now.
+    $request['sign_in'] = hosting_api_resume_sign_in($request['token']);
+    entity_get_controller('node')->resetCache($read);
     $answer = hosting_api_earlier_answer($row);
     if (!$answer) {
       if (!flood_is_allowed('hosting_api_write', HOSTING_API_WRITES, HOSTING_API_WRITES_WINDOW, $uid)) {
@@ -65,7 +79,17 @@ function hosting_api_write($route, $request) {
       }
       // Outside the transaction: a refused change counts too.
       flood_register_event('hosting_api_write', HOSTING_API_WRITES_WINDOW, $uid);
+      if (!empty($route['asks password'])) {
+        // The panel's account form counts nothing, and a program is quicker.
+        if (!flood_is_allowed('hosting_api_password', HOSTING_API_TRIES, HOSTING_API_TRIES_WINDOW, $uid)) {
+          hosting_api_refuse('too_many_attempts', 'Too many tries. Try again later.');
+        }
+        flood_register_event('hosting_api_password', HOSTING_API_TRIES_WINDOW, $uid);
+      }
       $answer = hosting_api_write_once($route, $request, $row);
+      if (!empty($route['asks password'])) {
+        flood_clear_event('hosting_api_password', $uid);
+      }
     }
   }
   finally {
@@ -177,6 +201,9 @@ function hosting_api_write_once($route, $request, $row) {
   }
   // The end of the transaction: a commit that fails throws here.
   unset($transaction);
+  if ($rid && !empty($done['once'])) {
+    $answer['data'] = array_merge($answer['data'], $done['once']);
+  }
   if (!$rid) {
     // The same key came in meanwhile for another thing, under another lock.
     $answer = hosting_api_earlier_answer($row);

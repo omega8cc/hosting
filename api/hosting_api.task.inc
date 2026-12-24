@@ -1,0 +1,709 @@
+<?php
+/**
+ * @file
+ * Starting, cancelling and repeating tasks of a site through the interface.
+ *
+ * A task with a dialog goes through the panel's own confirm form, submitted as
+ * the person, one without through the function its button calls. Who may start
+ * what is for the panel's own checks. This file translates, and says what
+ * became of it: a new task, one that waits already, or why there is none.
+ */
+
+module_load_include('inc', 'hosting_api', 'hosting_api.site');
+module_load_include('inc', 'hosting_api', 'hosting_api.backup');
+
+/**
+ * The types of tasks the interface offers, and the fields of their dialogs.
+ *
+ * A type that is not here is not offered, also when the panel has it: what a
+ * dialog asks goes to commands on the server. Each field, keyed by its name:
+ * - the name of the form's control, as form_set_error() writes it.
+ * - what it takes: text, number, yes (true or false), name (of a site to be,
+ *   or one to take over), platform (a number, of one this person may put a
+ *   site on), upgrade (a number, or "build"), lines (a list of texts), backup
+ *   (its number) or backups (a list of them).
+ * - needed: it has to be sent, because the dialog shows a choice made already
+ *   and goes on with it: to throw changes away, say.
+ * - also: other names under which the form complains about it.
+ * - label: what it is called where the form leaves that to the page.
+ */
+function hosting_api_task_types() {
+  $name = array('parameters][new_uri', 'name', 'also' => array('title', 'new_uri'));
+  $server = array('parameters][new_db_server', 'number');
+  $move = array(
+    'new_uri' => $name,
+    // The dialog itself offers what the site can go to and no other.
+    'target_platform' => array('parameters][target_platform', 'number', 'label' => 'Platform'),
+    'new_db_server' => $server,
+  );
+  $copy = array(
+    'new_uri' => $name,
+    'target_platform' => array('parameters][target_platform', 'platform', 'needed' => TRUE),
+    'new_db_server' => $server,
+  );
+  $rename = array('new_uri' => $name);
+  $cutover = array('target_domain' => array('parameters][target_domain', 'name'));
+  $yes = function ($control) {
+    return array('parameters][' . $control, 'yes', 'needed' => TRUE);
+  };
+  return array(
+    'verify' => array(),
+    'enable' => array(),
+    'disable' => array(),
+    'login-reset' => array(),
+    'delete' => array('delete_backups' => array('delete_backups', 'yes')),
+    'backup' => array(
+      'description' => array('parameters][description', 'text'),
+      'backup_mode' => array('parameters][backup_mode', 'text'),
+    ),
+    'restore' => array('backup' => array('parameters][bid', 'backup', 'also' => array('no_backups'))),
+    'backup-delete' => array('backups' => array('parameters', 'backups', 'also' => array('no_backups'))),
+    'leftover_purge' => array(),
+    'migrate' => $move,
+    'clone' => $move,
+    'flush_cache' => array(),
+    'rebuild_registry' => array(),
+    'utf8mb4_convert' => array(),
+    'updates_report' => array(),
+    'migrate_source' => array('source' => array('parameters][source', 'number', 'needed' => TRUE, 'also' => array('source'))),
+    'drupal_upgrade' => array(
+      'target_platform' => array('parameters][target_platform', 'upgrade', 'needed' => TRUE, 'label' => 'Platform'),
+      'build_mode' => array('parameters][build_mode', 'text'),
+      'build_version' => array('parameters][build_version', 'text'),
+      'build_scope' => array('parameters][build_scope', 'text'),
+      'build_level' => array('parameters][build_level', 'text'),
+      'build_security' => array('parameters][build_security', 'yes'),
+      'build_name' => array('parameters][build_name', 'text'),
+    ),
+    'drupal_upgrade_return' => array(),
+    'backdrop_upgrade' => $copy,
+    'backdrop_d6_upgrade' => $copy,
+    'backdrop_cutover' => $cutover,
+    'grav_upgrade' => array(),
+    'grav_copy_upgrade' => $copy,
+    'grav_rename' => $rename,
+    'grav_cutover' => $cutover,
+    'txp_upgrade' => $copy,
+    'txp_rename' => $rename,
+    'txp_cutover' => $cutover,
+    'git-pull' => array('reset_hard' => $yes('reset_hard')),
+    'git-checkout' => array(
+      'git_ref' => array('parameters][git_ref', 'text'),
+      'reset_hard' => $yes('reset_hard'),
+      'branch' => $yes('branch'),
+      'push' => $yes('push'),
+    ),
+    'git-tag' => array(
+      'git_ref' => array('parameters][git_ref', 'text'),
+      'reset_hard' => $yes('reset_hard'),
+      'push' => $yes('push'),
+      'checkout' => $yes('checkout'),
+    ),
+    'git-commit' => array(
+      // Left out, everything that was changed.
+      'files' => array('parameters][files', 'lines'),
+      'message' => array('parameters][message', 'text'),
+      'push' => $yes('push'),
+    ),
+  );
+}
+
+/**
+ * GET sites/<nid>/tasks/available: what this person may start on a site now.
+ *
+ * With a type in the query that one alone, with the fields of its dialog: the
+ * panel builds a dialog when it is opened, and some look at every platform.
+ */
+function hosting_api_task_available($request) {
+  $site = hosting_api_node($request['args'][0], 'site');
+  $asked = isset($request['query']['type']) ? $request['query']['type'] : NULL;
+  $known = hosting_available_tasks('site');
+  $tasks = array();
+  foreach (hosting_api_task_types() as $type => $fields) {
+    if (($asked !== NULL && $asked !== $type) || !hosting_api_task_is_open($site, $type) || hosting_task_outstanding($site->nid, $type)
+      || (hosting_api_task_is_on_backups_page($site, $type) && hosting_api_backup_task($site->nid))) {
+      continue;
+    }
+    $task = array(
+      'type' => $type,
+      'title' => hosting_api_plain($known[$type]['title']),
+      'description' => isset($known[$type]['description']) ? hosting_api_task_words($known[$type]['description']) : '',
+      // Whether the panel asks before it starts it.
+      'asks' => !empty($known[$type]['dialog']),
+    );
+    if ($asked !== NULL) {
+      $task['fields'] = $fields ? hosting_api_task_offer($fields, hosting_api_task_look($site, $type)) : array();
+    }
+    $tasks[] = $task;
+  }
+  if ($asked !== NULL && !$tasks) {
+    hosting_api_refuse('not_allowed', 'This task cannot be started now, or not by you.');
+  }
+  return array('tasks' => $tasks);
+}
+
+/**
+ * POST sites/<nid>/tasks: starts a task. It waits in the queue afterwards.
+ */
+function hosting_api_task_queue($request) {
+  $nid = $request['args'][0];
+  $site = hosting_api_node($nid, 'site');
+  $types = hosting_api_task_types();
+  $known = hosting_available_tasks('site');
+  $type = isset($request['body']['type']) ? $request['body']['type'] : NULL;
+  if (!is_string($type) || !isset($types[$type]) || !isset($known[$type]) || !empty($known[$type]['hidden'])) {
+    hosting_api_refuse('invalid', '', array('type' => 'The interface has no such task for a site.'));
+  }
+  if (!hosting_api_task_is_open($site, $type)) {
+    hosting_api_refuse('not_allowed', 'This task cannot be started now, or not by you.');
+  }
+  $sent = hosting_api_task_sent(isset($request['body']['arguments']) ? $request['body']['arguments'] : array(), $types[$type]);
+
+  $waiting = hosting_task_outstanding($nid, $type);
+  if ($waiting) {
+    $task = node_load($waiting);
+    if ($task->task_status == HOSTING_TASK_QUEUED && !$sent && empty($task->task_args)) {
+      return hosting_api_task_done($nid, $task, 'already_queued');
+    }
+    hosting_api_task_refuse_waiting($task);
+  }
+  if (hosting_api_task_is_on_backups_page($site, $type)) {
+    hosting_api_backup_check_no_task($site);
+  }
+
+  if (empty($known[$type]['dialog'])) {
+    return hosting_api_task_done($nid, hosting_add_task($nid, $type));
+  }
+  return hosting_api_task_done($nid, hosting_api_task_submit($site, $type, $sent, $types[$type]));
+}
+
+/**
+ * POST tasks/<nid>/cancel: takes a task out of the queue before it runs.
+ */
+function hosting_api_task_cancel($request) {
+  $task = hosting_api_task_of_site($request['args'][0]);
+  if (!hosting_task_cancel_allowed($task)) {
+    hosting_api_refuse('not_allowed');
+  }
+  if ($task->task_status == HOSTING_TASK_QUEUED && hosting_task_cancel_waiting($task, t('Task was cancelled.'))) {
+    return hosting_api_task_done($task->rid, $task, 'cancelled');
+  }
+  // It has begun meanwhile, or it ended before.
+  $task = hosting_api_task_of_site($task->nid);
+  $facts = array('task' => hosting_api_task_facts($task));
+  if (hosting_api_task_is_finished($task->task_status)) {
+    hosting_api_refuse('changed', 'The task has ended already.', array(), $facts);
+  }
+  hosting_api_refuse('task_running', 'The task is running already.', array(), $facts);
+}
+
+/**
+ * POST tasks/<nid>/retry: the same task once more, as a new one.
+ */
+function hosting_api_task_retry($request) {
+  $task = hosting_api_task_of_site($request['args'][0]);
+  $types = hosting_api_task_types();
+  if (!isset($types[$task->task_type]) && $task->task_type !== 'install') {
+    hosting_api_refuse('not_allowed', 'This task is not repeated here.');
+  }
+  if (!empty($task->task_args['upgrade_run']) && empty($task->task_args['queued_alone'])) {
+    // The queue would take it and end it at once.
+    hosting_api_refuse('not_allowed', 'This was a step of an upgrade, and it runs only inside one.');
+  }
+  $why = hosting_task_retry_refusal($task);
+  if ($why === 'waiting' || $why === 'running') {
+    hosting_api_task_refuse_waiting($task);
+  }
+  if ($why === 'moving') {
+    hosting_api_refuse('panel_moving');
+  }
+  if ($why !== '') {
+    hosting_api_refuse('not_allowed', $why === 'access' ? '' : hosting_api_plain(hosting_task_retry_refusal_message($why)));
+  }
+  $fields = isset($types[$task->task_type]) ? $types[$task->task_type] : array();
+  $target = isset($task->task_args['target_platform']) ? $task->task_args['target_platform'] : NULL;
+  if ($target !== NULL && $fields['target_platform'][1] !== 'upgrade') {
+    $site = node_load($task->rid);
+    $open = $fields['target_platform'][1] === 'platform' ? hosting_site_platform_is_open(node_load($target), $GLOBALS['user']) : hosting_migrate_target_is_offered($site, $target);
+    if (!$open) {
+      hosting_api_refuse('not_allowed', 'The platform this task was for is not open to this site and to you now. Start a new one.');
+    }
+  }
+  // The panel's button for a type is off while one of it waits or runs.
+  $waiting = hosting_task_outstanding($task->rid, $task->task_type);
+  if ($waiting) {
+    hosting_api_task_refuse_waiting(node_load($waiting));
+  }
+  return hosting_api_task_done($task->rid, hosting_task_retry_queue($task));
+}
+
+/**
+ * GET sites/<nid>/options/migrate: where the site can be moved or copied to.
+ *
+ * With what the panel found when it compared the site with each platform: how
+ * many of its packages are newer there, missing or older there, or too old
+ * there for its database. The last of these close the platform to it.
+ */
+function hosting_api_task_targets($request) {
+  $site = hosting_api_node($request['args'][0], 'site');
+  $open = array();
+  foreach (array('migrate', 'clone') as $type) {
+    $open[$type] = hosting_api_task_is_open($site, $type);
+  }
+  if (!array_filter($open)) {
+    hosting_api_refuse('not_allowed');
+  }
+  // Left behind by an upgrade: a move back would put the new database under
+  // the old code.
+  $left = function_exists('hosting_tasks_extra_drupal_upgrade_left_platforms') ? hosting_tasks_extra_drupal_upgrade_left_platforms($site) : array();
+  $targets = hosting_migrate_targets($site);
+  hosting_api_read_objects(array_keys($targets));
+  $platforms = array();
+  foreach ($targets as $nid => $target) {
+    $found = $target['status'] + array('upgrade' => 0, 'missing' => 0, 'downgrade' => 0, 'error' => 0);
+    $platform = hosting_api_object($nid);
+    $platforms[] = array(
+      // The number is offered to be chosen, whoever may see the platform.
+      'nid' => (int) $nid,
+      'name' => $platform['name'],
+      'current' => $target['current'],
+      'upgrades' => (int) $found['upgrade'],
+      'warnings' => $found['missing'] + $found['downgrade'],
+      'errors' => (int) $found['error'],
+      'note' => empty($found['ambiguous']) ? NULL : hosting_api_plain(isset($found['ambiguous_why']) ? $found['ambiguous_why'] : ''),
+      'may_migrate' => $open['migrate'] && $target['possible'] && !in_array($nid, $left),
+      'may_clone' => $open['clone'] && $target['possible'],
+    );
+  }
+  return array('platforms' => $platforms);
+}
+
+/**
+ * POST sites/<nid>/login-link: the link the last Reset password left, once.
+ *
+ * The panel keeps it for a day and gives it to the first who asks, of those
+ * who may queue that task. It is in this answer alone: neither the record of
+ * the request nor any log has it, and the same request sent again gets none.
+ */
+function hosting_api_task_login_link($request) {
+  $site = hosting_api_node($request['args'][0], 'site');
+  if (!hosting_api_task_is_open($site, 'login-reset')) {
+    hosting_api_refuse('not_allowed');
+  }
+  $task = hosting_task_outstanding($site->nid, 'login-reset');
+  if ($task) {
+    hosting_api_task_refuse_waiting(node_load($task));
+  }
+  $kept = hosting_api_task_login_kept($site);
+  if (!$kept) {
+    hosting_api_refuse('not_found', 'There is no login link. Reset the password first.');
+  }
+  hosting_site_login_store()->clear('hosting:site:' . $site->nid . ':login_link');
+  $once = array('link' => hosting_api_text($kept['link']));
+  if (!empty($kept['password'])) {
+    // A Grav site makes a new password instead, and the link is its login page.
+    $once['username'] = hosting_api_text($kept['username'] !== '' ? $kept['username'] : 'admin');
+    $once['password'] = $kept['password'];
+  }
+  return array(
+    'object' => $site->nid,
+    'task' => 0,
+    'data' => array('given' => TRUE),
+    'once' => $once,
+  );
+}
+
+/**
+ * The login link the panel keeps for a site, or NULL when there is none.
+ */
+function hosting_api_task_login_kept($site) {
+  $kept = hosting_site_login_store()->get('hosting:site:' . $site->nid . ':login_link');
+  return is_object($kept) && !empty($kept->data['link']) && $kept->data['expire'] > REQUEST_TIME ? $kept->data : NULL;
+}
+
+/**
+ * Whether this person may start a task of this type on the site as it is.
+ *
+ * What the panel asks for the button. Whether one waits already is another
+ * question.
+ */
+function hosting_api_task_is_open($site, $type) {
+  $known = hosting_available_tasks('site');
+  if (!isset($known[$type]) || !empty($known[$type]['hidden'])) {
+    return FALSE;
+  }
+  if (hosting_api_task_is_on_backups_page($site, $type)) {
+    return module_exists('hosting_site_backup_manager') && user_access('create ' . $type . ' task') && node_access('view', $site)
+      && !(function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($site, $type))
+      && !hosting_task_outstanding($site->nid, 'delete');
+  }
+  return hosting_task_type_access($site, $type);
+}
+
+/**
+ * Whether a disabled site has this type on its Backups page alone.
+ *
+ * The site's own page offers it for an enabled site. That page switches it off
+ * while any task for the site's backups waits or runs.
+ */
+function hosting_api_task_is_on_backups_page($site, $type) {
+  return $site->site_status == HOSTING_SITE_DISABLED && in_array($type, array('restore', 'backup-delete'));
+}
+
+/**
+ * A task of a site, as it is now, that this person may see.
+ */
+function hosting_api_task_of_site($nid) {
+  entity_get_controller('node')->resetCache(array($nid));
+  $task = hosting_api_node($nid, 'task');
+  $object = node_load($task->rid);
+  if (!$object || $object->type !== 'site') {
+    hosting_api_refuse('not_allowed', 'Only the tasks of sites are changed here.');
+  }
+  return $task;
+}
+
+/**
+ * Refuses because a task of the type has not ended yet, and says which.
+ */
+function hosting_api_task_refuse_waiting($task) {
+  $running = $task->task_status == HOSTING_TASK_PROCESSING;
+  hosting_api_refuse($running ? 'task_running' : 'already_waiting', $running ? 'Such a task is running now.' : '', array(), array(
+    'task' => hosting_api_task_shown($task),
+  ));
+}
+
+/**
+ * What was sent for a dialog, checked for its kind alone.
+ */
+function hosting_api_task_sent($sent, $fields) {
+  if (!is_array($sent) || ($sent && array_values($sent) === $sent)) {
+    hosting_api_refuse('invalid', '', array('arguments' => 'This has to be an object.'));
+  }
+  $unknown = array();
+  foreach (array_diff_key($sent, $fields) as $name => $value) {
+    $unknown['arguments.' . $name] = 1;
+  }
+  hosting_api_check_names($unknown, array());
+  $wrong = array();
+  foreach ($sent as $name => $value) {
+    switch ($fields[$name][1]) {
+      case 'number':
+      case 'platform':
+      case 'backup':
+        $right = is_int($value) && $value >= 0;
+        $say = 'This has to be a number.';
+        break;
+
+      case 'yes':
+        $right = is_bool($value);
+        $say = 'This has to be true or false.';
+        break;
+
+      case 'upgrade':
+        $right = $value === 'build' || (is_int($value) && $value >= 0);
+        $say = 'This has to be a number, or the word build.';
+        break;
+
+      case 'lines':
+        $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_string') === $value && !preg_grep('/[\r\n]|^\s*$/', $value);
+        $say = 'This has to be a list of texts of one line each.';
+        break;
+
+      case 'backups':
+        $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_int') === $value;
+        $say = 'This has to be a list of numbers.';
+        break;
+
+      default:
+        $right = is_string($value);
+        $say = 'This has to be a text.';
+    }
+    if (!$right) {
+      $wrong['arguments.' . $name] = $say;
+    }
+  }
+  foreach ($fields as $name => $field) {
+    if (!empty($field['needed']) && !array_key_exists($name, $sent)) {
+      $wrong['arguments.' . $name] = 'This field is needed.';
+    }
+    if (strpos($name, 'build_') === 0 && isset($sent[$name]) && isset($sent['target_platform']) && $sent['target_platform'] !== 'build') {
+      $wrong['arguments.' . $name] = 'This does nothing unless a new platform is built.';
+    }
+  }
+  if ($wrong) {
+    hosting_api_refuse('invalid', '', $wrong);
+  }
+  return $sent;
+}
+
+/**
+ * What was sent, as the dialog's own submit would send it.
+ */
+function hosting_api_task_values($sent, $fields) {
+  $values = array();
+  foreach ($sent as $name => $value) {
+    list($control, $kind) = $fields[$name];
+    if ($kind === 'backups') {
+      foreach ($value as $bid) {
+        $values[$control][$bid] = '1';
+      }
+      continue;
+    }
+    if ($kind === 'yes') {
+      // Any text ticks a box, "0" as well.
+      $value = $value ? '1' : NULL;
+    }
+    elseif ($kind === 'lines') {
+      $value = implode("\n", $value);
+    }
+    drupal_array_set_nested_value($values, explode('][', $control), is_int($value) ? (string) $value : $value);
+  }
+  return $values;
+}
+
+/**
+ * Submits a task's dialog as this person, or refuses with what it says.
+ *
+ * @return object|false
+ *   The task in the queue, or FALSE when the panel queued none.
+ */
+function hosting_api_task_submit($site, $type, $sent, $fields) {
+  $known = hosting_available_tasks('site');
+  $state = array(
+    'values' => hosting_api_task_values($sent, $fields) + array('op' => $known[$type]['title']),
+    'programmed_bypass_access_check' => FALSE,
+  );
+  drupal_form_submit('hosting_task_confirm_form', $state, clone $site, $type);
+
+  // Drupal drops a value for a control that is not there or not open, without
+  // a word. Judged by the very form that was submitted: whatever it did is
+  // taken back when the call is refused.
+  $controls = isset($state['complete form']) ? hosting_api_task_controls($state['complete form']) : array();
+  $closed = array();
+  foreach ($sent as $name => $value) {
+    if ($fields[$name][1] === 'backups') {
+      foreach ($value as $i => $bid) {
+        if (!isset($controls[$fields[$name][0] . '][' . $bid])) {
+          hosting_api_refuse('invalid', '', array('arguments.' . $name . '.' . $i => 'This is not a backup of the site.'));
+        }
+      }
+    }
+    elseif ($fields[$name][1] === 'backup' && !isset($controls[$fields[$name][0]]['#options'][$value])) {
+      hosting_api_refuse('invalid', '', array('arguments.' . $name => 'This is not a backup of the site.'));
+    }
+    elseif (!isset($controls[$fields[$name][0]])) {
+      $closed['arguments.' . $name] = 'You may not set this here.';
+    }
+  }
+  if ($closed) {
+    hosting_api_refuse('field_not_allowed', '', $closed);
+  }
+  if ($type === 'drupal_upgrade') {
+    hosting_api_task_check_build($sent, isset($state['values']['parameters']['build_mode']) ? $state['values']['parameters']['build_mode'] : '');
+  }
+
+  $errors = form_get_errors();
+  if ($errors) {
+    hosting_api_task_refuse($errors, $fields);
+  }
+  if (!array_key_exists('hosting_task', $state)) {
+    throw new Exception('The dialog of ' . $type . ' queued nothing and gave no reason.');
+  }
+  return $state['hosting_task'];
+}
+
+/**
+ * Refuses what an upgrade would not look at when it builds a platform first.
+ *
+ * The page shows these once the way of building that uses them is chosen.
+ *
+ * @param string $mode
+ *   The way it builds: what was sent, or what the dialog has chosen.
+ */
+function hosting_api_task_check_build($sent, $mode) {
+  $uses = array('build_version' => 'version', 'build_scope' => 'lock', 'build_level' => 'lock', 'build_security' => 'lock');
+  $idle = array();
+  foreach (array_intersect_key($uses, $sent) as $name => $way) {
+    if ($mode !== $way) {
+      $idle['arguments.' . $name] = 'This does nothing unless build_mode is ' . $way . '.';
+    }
+  }
+  if ($idle) {
+    hosting_api_refuse('invalid', '', $idle);
+  }
+}
+
+/**
+ * Refuses with what a dialog said, each under the field it is about.
+ */
+function hosting_api_task_refuse($errors, $fields) {
+  $names = array();
+  foreach ($fields as $name => $field) {
+    foreach (array_merge(array($field[0]), isset($field['also']) ? $field['also'] : array()) as $control) {
+      $names[$control] = $name;
+    }
+  }
+  $illegal = hosting_api_plain(t('An illegal choice has been detected. Please contact the site administrator.'));
+  $said = array();
+  foreach ($errors as $control => $text) {
+    $text = hosting_api_task_words($text);
+    if ($text === $illegal) {
+      $text = 'This is not one of the choices.';
+    }
+    // What is about no field is about the task: it cannot be started now.
+    $name = isset($names[$control]) ? 'arguments.' . $names[$control] : 'type';
+    $said += array($name => $text);
+  }
+  hosting_api_refuse('invalid', '', $said);
+}
+
+/**
+ * Builds a task's dialog for this person and gives its controls.
+ */
+function hosting_api_task_look($site, $type) {
+  $state = array('programmed' => TRUE, 'programmed_bypass_access_check' => FALSE, 'values' => array(), 'input' => array()) + form_state_defaults();
+  $state['build_info']['args'] = array(clone $site, $type);
+  $form = drupal_retrieve_form('hosting_task_confirm_form', $state);
+  drupal_prepare_form('hosting_task_confirm_form', $form, $state);
+  $form = form_builder('hosting_task_confirm_form', $form, $state);
+  // A look at the form is no submit: nothing is left behind of it.
+  form_clear_error();
+  drupal_get_messages();
+  return hosting_api_task_controls($form);
+}
+
+/**
+ * The controls of a dialog that take a value from this person.
+ *
+ * Keyed by the name form_set_error() knows them by. Buttons that stand for one
+ * choice together are one control, with the open ones as its options.
+ */
+function hosting_api_task_controls($form) {
+  $controls = array();
+  $open = array($form);
+  while ($open) {
+    $element = array_shift($open);
+    foreach (element_children($element) as $key) {
+      $child = $element[$key];
+      if ((isset($child['#access']) && !$child['#access']) || !empty($child['#disabled'])) {
+        continue;
+      }
+      $type = isset($child['#type']) ? $child['#type'] : '';
+      if ($type === 'radio') {
+        $name = implode('][', $child['#parents']);
+        if (!isset($controls[$name])) {
+          $controls[$name] = array('#type' => 'radios', '#options' => array(), '#value' => NULL);
+        }
+        if (!empty($child['#attributes']['disabled'])) {
+          // Shown, and refused when it is chosen.
+          continue;
+        }
+        $controls[$name]['#options'][$child['#return_value']] = $child['#title'];
+        if (isset($child['#default_value']) && (string) $child['#default_value'] === (string) $child['#return_value']) {
+          $controls[$name]['#value'] = $child['#return_value'];
+        }
+      }
+      elseif (in_array($type, array('textfield', 'textarea', 'select', 'radios', 'checkbox'))) {
+        $controls[implode('][', $child['#parents'])] = $child;
+      }
+      else {
+        $open[] = $child;
+      }
+    }
+  }
+  return $controls;
+}
+
+/**
+ * The fields of a dialog that are there for this person, in the panel's words.
+ */
+function hosting_api_task_offer($fields, $controls) {
+  $offer = array();
+  foreach ($fields as $name => $field) {
+    list($control, $kind) = $field;
+    if ($kind === 'backups') {
+      $choices = array();
+      foreach ($controls as $at => $box) {
+        if ($box['#type'] === 'checkbox' && strpos($at, $control . '][') === 0) {
+          $choices[] = array('value' => (int) substr($at, strlen($control) + 2), 'label' => hosting_api_plain($box['#title']));
+        }
+      }
+      if ($choices) {
+        $offer[] = array('name' => $name, 'kind' => 'numbers', 'label' => 'Backups', 'help' => '', 'required' => TRUE, 'value' => array(), 'choices' => $choices);
+      }
+      continue;
+    }
+    if (!isset($controls[$control])) {
+      continue;
+    }
+    $found = $controls[$control];
+    $say = function ($value) use ($kind) {
+      if ($kind === 'yes') {
+        return (bool) $value;
+      }
+      if ($kind === 'lines' || !strlen((string) $value)) {
+        return $kind === 'lines' ? array() : NULL;
+      }
+      return in_array($kind, array('number', 'platform', 'upgrade', 'backup')) && ctype_digit((string) $value) ? (int) $value : hosting_api_text($value);
+    };
+    $kinds = array('name' => 'text', 'platform' => 'number', 'upgrade' => 'number', 'backup' => 'number');
+    $facts = array(
+      'name' => $name,
+      'kind' => isset($kinds[$kind]) ? $kinds[$kind] : $kind,
+      'label' => isset($found['#title']) ? hosting_api_task_words($found['#title']) : (isset($field['label']) ? $field['label'] : ''),
+      'help' => isset($found['#description']) ? hosting_api_task_words($found['#description']) : '',
+      'required' => !empty($found['#required']) || !empty($field['needed']),
+      'value' => $say($found['#value']),
+    );
+    if (isset($found['#options'])) {
+      $facts['choices'] = array();
+      foreach ($found['#options'] as $option => $label) {
+        $facts['choices'][] = array('value' => $say($option), 'label' => hosting_api_task_words($label));
+      }
+    }
+    $offer[] = $facts;
+  }
+  return $offer;
+}
+
+/**
+ * A text of the panel on one line, without its markup.
+ *
+ * Where a folder of the server is named, the last part of it is left.
+ */
+function hosting_api_task_words($text) {
+  $text = trim(preg_replace('/\s+/', ' ', hosting_api_plain($text)));
+  return preg_replace('#(?<![\w.:/~-])/(?:data|home|opt|root|var)/(?:[^\s/]+/)*#', '.../', $text);
+}
+
+/**
+ * The answer to a change of the queue: the task, and what became of it.
+ *
+ * @param object|false $task
+ *   The task, or FALSE when the panel queued none.
+ */
+function hosting_api_task_done($nid, $task, $result = 'queued') {
+  $said = array();
+  foreach (drupal_get_messages() as $kind => $messages) {
+    if ($kind !== 'status') {
+      $said = array_merge($said, array_map('hosting_api_plain', $messages));
+    }
+  }
+  if (!is_object($task) || empty($task->nid)) {
+    // The panel began to move meanwhile, or its own words say why.
+    hosting_api_check_takes_changes();
+    hosting_api_refuse('not_allowed', implode(' ', $said));
+  }
+  entity_get_controller('node')->resetCache(array($task->nid));
+  $task = node_load($task->nid);
+  return array(
+    'object' => $nid,
+    'task' => $task->nid,
+    'data' => array(
+      'result' => $result,
+      'task' => $result === 'already_queued' ? hosting_api_task_shown($task) : hosting_api_task_facts($task),
+      'warnings' => $said,
+    ),
+  );
+}
