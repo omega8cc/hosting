@@ -7,7 +7,8 @@
 /**
  * POST session: a name, a password and the visitor's address for a token.
  *
- * The token is shown this once. The table keeps only its hash.
+ * An account with a second step gives a code as well: the one of its app, or a
+ * recovery code. The token is shown this once. The table keeps only its hash.
  */
 function hosting_api_session_start($request) {
   $body = $request['body'];
@@ -23,6 +24,9 @@ function hosting_api_session_start($request) {
   if (!isset($fields['name']) && !drupal_validate_utf8($body['name'])) {
     $fields['name'] = 'This is not a user name.';
   }
+  if (isset($body['code']) && !is_string($body['code'])) {
+    $fields['code'] = 'This is not a code.';
+  }
   if ($fields) {
     hosting_api_refuse('invalid', '', $fields);
   }
@@ -32,7 +36,6 @@ function hosting_api_session_start($request) {
   if (hosting_panel_write_refusal() === 'standby') {
     hosting_api_refuse('standby');
   }
-  hosting_api_check_second_factor();
   hosting_api_believe_address($body['address']);
   if (drupal_is_denied(ip_address())) {
     // An address this panel blocks never sees its login form either.
@@ -49,6 +52,8 @@ function hosting_api_session_start($request) {
     hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
   }
   hosting_api_check_open_for_person(TRUE);
+  // Last, because a right code is used up by it.
+  hosting_api_check_second_factor($account, isset($body['code']) ? $body['code'] : '');
 
   $token = bin2hex(drupal_random_bytes(32));
   $row = (object) array(
@@ -165,13 +170,36 @@ function hosting_api_believe_address($address) {
 }
 
 /**
- * Refuses every sign-in on a panel that asks for a second step.
+ * The second step of a sign-in, on a panel that has one.
  *
- * This module cannot check one, and it must not be the way around it: until
- * it can, nobody signs in here, with a second step set up or not.
+ * The check is the module's own, at the limits of the panel's code form. Of a
+ * module that does not offer it to other sign-ins nothing is known here, and
+ * this interface must not be the way around it: then nobody signs in.
  */
-function hosting_api_check_second_factor() {
-  if (module_exists('tfa')) {
-    hosting_api_refuse('second_factor_needed');
+function hosting_api_check_second_factor($account, $code) {
+  if (!module_exists('tfa') && !module_exists('tfa_basic')) {
+    return;
+  }
+  $said = function_exists('tfa_basic_check_sign_in') ? tfa_basic_check_sign_in($account, $code) : '';
+  // What it had to say to a person on a page is not for this answer.
+  drupal_get_messages();
+  switch ($said) {
+    case 'right':
+      return;
+
+    case 'needed':
+      hosting_api_refuse('second_factor_needed', 'This account signs in with a code as well: the one its app shows now, or a recovery code.');
+
+    case 'wrong':
+      hosting_api_refuse('second_factor_needed', 'The code is wrong or was used already.', array('code' => 'This code is wrong or was used already.'));
+
+    case 'too many':
+      hosting_api_refuse('too_many_attempts', 'Too many wrong codes. Try again later.');
+
+    case 'not set up':
+      hosting_api_refuse('not_allowed', 'This account has to set up two-factor sign-in in the control panel first.');
+
+    default:
+      hosting_api_refuse('second_factor_needed', 'The second step of the sign-in cannot be checked here. Sign in to the control panel itself.');
   }
 }

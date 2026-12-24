@@ -63,7 +63,7 @@ function hosting_api_codes() {
     'request_key_missing' => array(400, 'A change needs a key of its own in X-Request-Key.'),
     'signed_out' => array(401, 'You are not signed in, or your sign-in has ended.'),
     'sign_in_failed' => array(401, 'The user name or the password is wrong.'),
-    'second_factor_needed' => array(401, 'This panel asks for a second step at the sign-in, which cannot be done here.'),
+    'second_factor_needed' => array(401, 'This account needs a code as the second step of its sign-in.'),
     'not_allowed' => array(403, 'You may not do this.'),
     'not_found' => array(404, 'There is nothing here, or nothing you may see.'),
     'changed' => array(409, 'This was changed in the meantime.'),
@@ -106,7 +106,7 @@ function hosting_api_routes() {
   );
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
-    'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address'), 'open' => TRUE),
+    'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address', 'code'), 'open' => TRUE),
     'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
     'GET sites' => array('file' => 'read', 'callback' => 'hosting_api_read_sites', 'query' => array('after')),

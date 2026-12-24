@@ -175,6 +175,16 @@ function hosting_api_page() {
 }
 
 /**
+ * Implements hook_tfa_basic_set_up().
+ *
+ * An account that has just set up its second step signs in again, as in the
+ * panel: what the password alone had opened ends.
+ */
+function hosting_api_tfa_basic_set_up($account) {
+  db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+}
+
+/**
  * Implements hook_cron().
  *
  * Ended sign-ins go. Of a request, the answer is kept for a day and the record
