@@ -21,11 +21,12 @@ function hosting_migrate_permission() {
  * Implements hook_menu().
  */
 function hosting_migrate_menu() {
-  // TODO: add some security here
-  $items['hosting/migrate/compare'] = array(
+  $items['hosting/migrate/compare/%hosting_site_wildcard/%'] = array(
     'title' => 'Compare packages',
     'page callback' => 'hosting_migrate_comparison',
-    'access arguments' => array('create migrate task'),
+    'page arguments' => array(3, 4),
+    'access callback' => 'hosting_migrate_comparison_access',
+    'access arguments' => array(3, 4),
     'type' => MENU_CALLBACK,
   );
   /*
@@ -202,6 +203,36 @@ function hosting_migrate_targets($site, $only = NULL) {
 }
 
 /**
+ * Access callback of the platform comparison.
+ *
+ * Whoever may migrate or clone the site may compare it with a platform that
+ * form lists for it, or with one whose sites they may move in one go. A Grav or
+ * Textpattern site has no Migrate, but its Clone lists platforms as well.
+ *
+ * @param object $site
+ *   The site node.
+ * @param int $iid
+ *   The profile instance of the other platform.
+ */
+function hosting_migrate_comparison_access($site, $iid) {
+  if (!is_numeric($iid) || !(hosting_task_type_access($site, 'migrate') || hosting_task_type_access($site, 'clone'))) {
+    return FALSE;
+  }
+  $rid = db_query('SELECT rid FROM {hosting_package_instance} WHERE iid = :iid', array(':iid' => $iid))->fetchField();
+  $platform = $rid ? node_load($rid) : FALSE;
+  if (!is_object($platform) || $platform->type != 'platform') {
+    return FALSE;
+  }
+  if (node_access('update', $platform)) {
+    return TRUE;
+  }
+  $node = clone $site;
+  $node->check_profile_migrations = TRUE;
+  $options = hosting_site_available_options($node);
+  return in_array($rid, $options['platform']);
+}
+
+/**
  * Whether the current user can migrate or clone a site to a platform.
  */
 function hosting_migrate_target_is_offered($site, $platform) {
@@ -302,10 +333,10 @@ function hosting_task_migrate_form($node) {
 /**
  * Compare package schema versions between the current and target platform in temp tables
  */
-function hosting_migrate_comparison($current, $target) {
+function hosting_migrate_comparison($site, $target) {
 
   // A site against a platform's profile instance, as the form links them.
-  $current_tbl = _hosting_package_temporary_table($current, 'site');
+  $current_tbl = _hosting_package_temporary_table($site->nid, 'site');
   $target_tbl = _hosting_package_temporary_table($target, 'profile');
 
   $packages = array();

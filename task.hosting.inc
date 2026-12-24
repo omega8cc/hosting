@@ -69,7 +69,8 @@ function drush_hosting_task_validate($id, $type = NULL) {
       $arguments = func_get_args();
       $drush_args = array_splice($arguments, 2);
       foreach ($drush_args as $i => $arg) {
-        list($name, $value) = explode('=', $arg);
+        // Only the first "=" ends the name: the value may hold more of them.
+        list($name, $value) = array_pad(explode('=', $arg, 2), 2, '');
         $task_args[$name] = $value;
       }
       $task = hosting_add_task($ref->nid, $type, $task_args);
@@ -254,6 +255,18 @@ function drush_hosting_task_validate($id, $type = NULL) {
           drush_log(dt("No backup_mode in the task arguments - defaulting to the restorable mode: site_files_with_mysqldump"), 'queue');
         }
       }
+      if ($loaded_status != HOSTING_TASK_QUEUED) {
+        // A forced run takes the task as it is now, whatever it was.
+        $task->vid = $fresh->vid;
+        $task->task_status = $fresh->task_status;
+      }
+      // Its person can cancel it up to this moment: before anything is written
+      // for it, so that a cancelled one leaves nothing behind.
+      if (!hosting_task_take($task)) {
+        watchdog('hosting_task', 'Task node/@nid: cancelled or taken as this runner was about to start it; not running it.', array('@nid' => $task->nid), WATCHDOG_NOTICE);
+        return drush_set_error('HOSTING_TASK_TAKEN', dt("Task @nid: cancelled or taken as this runner was about to start it; not running it.", array('@nid' => $task->nid)));
+      }
+
       if (!empty($task->task_args['backup_mode'])) {
         $selected_backup_mode = $task->task_args['backup_mode'];
         $bytes_written = file_put_contents(AEGIR_BACKUP_MODE_CTRL, $selected_backup_mode, LOCK_EX);
@@ -289,25 +302,6 @@ function drush_hosting_task_validate($id, $type = NULL) {
             drush_log(dt("Could not remove the stale backup mode control file @path - implicit backups may inherit its mode.", array('@path' => AEGIR_BACKUP_MODE_CTRL)), 'warning');
           }
         }
-      }
-
-      $task->task_status = HOSTING_TASK_PROCESSING;
-      $task->revision = TRUE;
-
-      // Save the task node after setting its status.
-      node_save($task);
-
-      // Record this runner's PID on the fresh PROCESSING revision. The final
-      // status is written only in this process's shutdown handler, so a
-      // runner that dies without it leaves the row at PROCESSING forever;
-      // the dispatcher's reaper needs the PID to tell such an orphan from a
-      // genuinely running task. Guarded: the column arrives with update
-      // 7303, and this code can run against a not-yet-updated schema.
-      if (db_field_exists('hosting_task', 'pid')) {
-        db_update('hosting_task')
-          ->fields(array('pid' => (int) getmypid()))
-          ->condition('vid', $task->vid)
-          ->execute();
       }
 
       // Set the Drush contexts.

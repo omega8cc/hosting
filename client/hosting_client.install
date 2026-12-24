@@ -399,3 +399,30 @@ function hosting_client_update_7004() {
     ':admin' => HOSTING_ADMIN_CLIENT,
   ));
 }
+
+/**
+ * Give the tasks of sites and platforms the access rows of their clients now.
+ *
+ * The rows were written when a task was saved, and stayed as they were when
+ * its site went to another client or its platform lost one.
+ */
+function hosting_client_update_7005() {
+  // Updates run without hook_init, which defines the admin client.
+  hosting_init();
+  $args = array(':realm' => 'hosting task', ':admin' => HOSTING_ADMIN_CLIENT);
+  $site = "INNER JOIN {hosting_task} t ON t.nid = na.nid INNER JOIN {node} n ON n.nid = t.rid INNER JOIN {hosting_site} s ON s.vid = n.vid";
+  $platform = "INNER JOIN {hosting_task} t ON t.nid = na.nid INNER JOIN {hosting_platform} p ON p.nid = t.rid LEFT JOIN {hosting_platform_client_access} a ON a.pid = p.nid AND a.cid = na.gid";
+  db_query("DELETE na FROM {node_access} na $site WHERE na.realm = :realm AND na.gid <> :admin AND na.gid <> s.client", $args);
+  db_query("DELETE na FROM {node_access} na $platform WHERE na.realm = :realm AND na.gid <> :admin AND a.cid IS NULL", $args);
+
+  $new = "INSERT INTO {node_access} (nid, gid, realm, grant_view, grant_update, grant_delete)";
+  $args = array(':realm' => 'hosting task', ':realm2' => 'hosting task');
+  db_query("$new SELECT DISTINCT t.nid, s.client, :realm, 1, 0, 0 FROM {hosting_task} t INNER JOIN {node} tn ON tn.nid = t.nid INNER JOIN {node} n ON n.nid = t.rid INNER JOIN {hosting_site} s ON s.vid = n.vid LEFT JOIN {node_access} na ON na.nid = t.nid AND na.gid = s.client AND na.realm = :realm2 WHERE s.client > 0 AND na.nid IS NULL", $args);
+  db_query("$new SELECT DISTINCT t.nid, a.cid, :realm, 1, 0, 0 FROM {hosting_task} t INNER JOIN {node} tn ON tn.nid = t.nid INNER JOIN {hosting_platform} p ON p.nid = t.rid INNER JOIN {hosting_platform_client_access} a ON a.pid = p.nid LEFT JOIN {node_access} na ON na.nid = t.nid AND na.gid = a.cid AND na.realm = :realm2 WHERE a.cid > 0 AND na.nid IS NULL", $args);
+
+  // Who belonged to a client went with the account only when it was
+  // cancelled, not when it was deleted.
+  db_delete('hosting_client_user')
+    ->condition('user', db_select('users', 'u')->fields('u', array('uid')), 'NOT IN')
+    ->execute();
+}

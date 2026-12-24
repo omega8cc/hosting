@@ -128,6 +128,9 @@ function hosting_site_schema() {
       ),
     ),
     'primary key' => array('bid'),
+    'indexes' => array(
+      'hosting_site_backups_site_idx' => array('site', 'timestamp'),
+    ),
   );
 
   return $schema;
@@ -543,5 +546,14 @@ function hosting_site_update_7303() {
   }
   if (!db_index_exists('hosting_site', 'hosting_site_platform_idx')) {
     db_add_index('hosting_site', 'hosting_site_platform_idx', array('platform', 'status'));
+  }
+}
+
+/**
+ * Index the backups by site and time, as every list of a site's backups asks.
+ */
+function hosting_site_update_7304() {
+  if (!db_index_exists('hosting_site_backups', 'hosting_site_backups_site_idx')) {
+    db_add_index('hosting_site_backups', 'hosting_site_backups_site_idx', array('site', 'timestamp'));
   }
 }

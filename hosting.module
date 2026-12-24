@@ -1118,7 +1118,7 @@ function hosting_queues($key = '') {
   $output = '';
   if (!empty($queues[$key])) {
     if ($queues[$key]['name']) {
-      $output .= "<h1>" . $queues[$key]['name'] . "</h1>";
+      drupal_set_title($queues[$key]['name']);
     }
 
     // Invoke hosting_TASK_SINGULAR_list().
@@ -1369,8 +1369,9 @@ function hosting_form_alter(&$form, &$form_state, $form_id) {
       // this context.
       $form['actions']['preview']['#access'] = FALSE;
 
-      // Add our own helpful messages.
-      $form['#submit'][] = 'hosting_form_submit_messages';
+      // Add our own helpful messages, once the node is saved: only then is
+      // it known whether a task was queued.
+      $form['actions']['submit']['#submit'][] = 'hosting_form_submit_messages';
     }
   }
 }
@@ -1468,6 +1469,15 @@ function hosting_node_delete_refusal($node) {
     }
     return t('Site %name cannot be removed here: it still exists on the server (%folder), and this would delete only its panel record, leaving the site, its database and its web server configuration on the server with nothing managing them. Use the Delete task on the site page. This direct removal is for a record with no site behind it on the server.', array('%name' => $node->title, '%folder' => $folder));
   }
+  if ($node->type == 'server' && function_exists('hosting_server_delete_refusal')) {
+    return hosting_server_delete_refusal($node);
+  }
+  if ($node->type == 'client' && defined('HOSTING_SITE_DELETED')) {
+    $sites = (int) db_query('SELECT COUNT(*) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.client = :nid AND s.status <> :deleted', array(':nid' => $node->nid, ':deleted' => HOSTING_SITE_DELETED))->fetchField();
+    if ($sites) {
+      return t('Client %name cannot be deleted: @sites still belong to it. Delete them, or give them to another client, first.', array('%name' => $node->title, '@sites' => format_plural($sites, '1 site', '@count sites')));
+    }
+  }
   return FALSE;
 }
 
@@ -1515,6 +1525,13 @@ function hosting_form_submit_messages($form, $form_state) {
   // Only act on sites, platforms, & servers.
   if (in_array($form_state['node']->type, array('site', 'platform', 'server'))) {
 
+    // Whatever kept the task out of the queue has said so by itself: while
+    // the panel moves to its new version, or on a deleted platform, none is.
+    $nid = isset($form_state['nid']) ? $form_state['nid'] : 0;
+    if (!hosting_task_outstanding($nid, 'verify') && !hosting_task_outstanding($nid, 'install')) {
+      return;
+    }
+
     // Translation array.
     $t = array(
       '@type' => $form_state['node']->type,
@@ -1522,8 +1539,8 @@ function hosting_form_submit_messages($form, $form_state) {
       '%task' => t('Verify'),
     );
 
-    // If this is an add form...
-    if (!isset($form_state['node']->nid)) {
+    // If this is an add form... (the node has its number by now)
+    if (empty($form['nid']['#value'])) {
       $t['!message'] = t('It will be available once the task is completed.');
 
       // If node is a site, task is "install".
@@ -1976,7 +1993,7 @@ function hosting_settings($form, &$form_state) {
   $form['hosting_lock_platforms_by_default'] = array(
     '#type' => 'checkbox',
     '#title' => t('Lock platforms by default on initial creation'),
-    '#description' => t("When verifying a new platform, set its initial state to 'Locked'. This can avoid having sites created on a new platform before there has been a chance to test it. Those users with the 'create sites on locked platforms' permission (e.g., with the 'platform manager' role) will still be able to build sites."),
+    '#description' => t("When verifying a new platform, set its initial state to 'Locked'. This can avoid having sites created on a new platform before there has been a chance to test it. Nobody can build a site on a locked platform: run its 'Unlock' task first."),
     '#default_value' => variable_get('hosting_lock_platforms_by_default', FALSE),
   );
   $form['hosting_platform_automatic_site_import'] = array(

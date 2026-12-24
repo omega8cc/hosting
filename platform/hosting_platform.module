@@ -300,6 +300,7 @@ function hosting_platform_permission() {
     ),
     'create sites on locked platforms' => array(
       'title' => t('create sites on locked platforms'),
+      'description' => t('Not used: a locked platform takes no new site until it is unlocked.'),
     ),
     'create dlock task' => array(
       'title' => t('create dlock task'),
@@ -463,12 +464,12 @@ function _hosting_get_enabled_platforms() {
                       ON n.nid = h.nid
                       WHERE n.type = :type
                       AND n.status = :nstatus
-                      AND h.status <> :hstatus
+                      AND h.status NOT IN (:hstatus)
                       ORDER BY n.title
                      ", array(
                        ':type' => 'platform',
                        ':nstatus' => 1, //@todo: remove magic number?
-                       ':hstatus' => HOSTING_PLATFORM_LOCKED,
+                       ':hstatus' => array(HOSTING_PLATFORM_LOCKED, HOSTING_PLATFORM_DELETED),
                      )
                    );
   while ($platform = $result->fetch()) {
@@ -756,7 +757,8 @@ function hosting_platform_update($node) {
     db_update('hosting_platform')
       ->fields(array(
         'publish_path' => hosting_path_normalize($node->publish_path),
-        'makefile' => isset($node->makefile) ? $node->makefile : (isset($node->frommakefile['makefile']) ? $node->frommakefile['makefile'] : ''),
+        // What the form sends goes before what the platform was loaded with.
+        'makefile' => isset($node->frommakefile['makefile']) ? $node->frommakefile['makefile'] : (isset($node->makefile) ? $node->makefile : ''),
         'web_server' => $node->web_server,
         'verified' => $node->verified,
         'status' => $node->platform_status,
@@ -806,6 +808,17 @@ function hosting_platform_delete($node) {
  */
 function hosting_platform_form_publish_path_validate($element, &$form_state, &$form) {
   $platform_base_path = variable_get('hosting_platform_base_path', '/var/aegir/platforms/');
+
+  // The path goes into the web server's configuration and the backend's
+  // commands: a blank, a quote or a semicolon in it breaks them.
+  $path = trim($element['#value'], ' ');
+  if (preg_match('#[^A-Za-z0-9_./+@~=,-]#', $path) || in_array('..', explode('/', $path), TRUE)) {
+    form_error($element, t('The Platform Path can hold only letters without accents, digits, slashes, and these: _ . - + @ ~ = , and no two dots as a folder.'));
+    return;
+  }
+  // A blank pasted in front of it is no part of the path.
+  $element['#value'] = $path;
+  form_set_value($element, $path, $form_state);
 
   // If platform path doesn't already begin with the basepath and does not begin with a "/", append default base path.
   if (strpos($element['#value'], $platform_base_path) !== 0 && strpos($element['#value'], '/') !== 0) {

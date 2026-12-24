@@ -34,6 +34,8 @@ function hosting_platform_drush_context_import($context, &$node) {
     $node->web_server = hosting_context_nid($context->web_server);
     $node->publish_path = $context->root;
     $node->makefile = $context->makefile;
+    // A known platform was loaded with the form's copy, which goes first.
+    $node->frommakefile['makefile'] = $context->makefile;
     if (isset($context->make_working_copy) && !empty($context->make_working_copy)) {
       $node->make_working_copy = $context->make_working_copy;
     }

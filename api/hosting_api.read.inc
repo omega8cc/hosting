@@ -97,7 +97,11 @@ function hosting_api_read_site($request) {
  * What the interface says about a site to a person who sees it.
  */
 function hosting_api_site_facts($site) {
-  $aliases = isset($site->aliases) && is_array($site->aliases) ? array_values($site->aliases) : array();
+  $aliases = array();
+  // Those a person has set, and those the panel makes from the site's name.
+  foreach (array('aliases', 'aliases_automatic') as $kind) {
+    $aliases[$kind] = isset($site->$kind) && is_array($site->$kind) ? array_values(array_map('hosting_api_text', $site->$kind)) : array();
+  }
   $data = array(
     'nid' => (int) $site->nid,
     'name' => hosting_api_text($site->title),
@@ -111,11 +115,15 @@ function hosting_api_site_facts($site) {
       'name' => hosting_api_text(_hosting_language_name($site->site_language)),
     ) : NULL,
     'database_server' => hosting_api_reference($site->db_server),
-    'aliases' => array_map('hosting_api_text', $aliases),
+    'aliases' => $aliases['aliases'],
+    'automatic_aliases' => $aliases['aliases_automatic'],
     'redirection' => !empty($site->redirection) ? hosting_api_text($site->redirection) : NULL,
     'created' => (int) $site->created,
     'verified' => hosting_api_time($site->verified),
   );
+  // Whether POST login-link would give one to this person.
+  module_load_include('inc', 'hosting_api', 'hosting_api.task');
+  $data['login_link'] = hosting_api_task_is_open($site, 'login-reset') && !hosting_task_outstanding($site->nid, 'login-reset') && hosting_api_task_login_kept($site);
   $data['tasks'] = hosting_api_site_tasks($site);
   $backups = hosting_api_backups($site, 10, NULL);
   $data['backups'] = $backups['backups'];
@@ -373,6 +381,13 @@ function hosting_api_task_rows($rid, $limit, $after) {
 }
 
 /**
+ * A task that is somebody's already, or NULL for who may not see tasks.
+ */
+function hosting_api_task_shown($task) {
+  return node_access('view', $task) ? hosting_api_task_facts($task) : NULL;
+}
+
+/**
  * What the interface says about a task, from its row or its loaded node.
  */
 function hosting_api_task_facts($task) {
@@ -413,7 +428,7 @@ function hosting_api_backups($site, $limit, $after) {
   if (hosting_api_is_panel($site)) {
     return array('backups' => array(), 'next' => NULL);
   }
-  $columns = array('bid', 'description', 'size', 'timestamp');
+  $columns = array('bid', 'description', 'size', 'timestamp', 'filename');
   if (db_field_exists('hosting_site_backups', 'backup_mode')) {
     $columns[] = 'backup_mode';
   }
@@ -439,6 +454,8 @@ function hosting_api_backups($site, $limit, $after) {
     'backup_mysqldump_only' => 'database',
     'site_files_without_db_backup' => 'files',
   );
+  module_load_include('inc', 'hosting_api', 'hosting_api.backup');
+  $may_read = hosting_api_backup_may_read($site);
   $backups = array();
   foreach ($rows as $row) {
     $mode = isset($row->backup_mode) ? $row->backup_mode : '';
@@ -449,6 +466,8 @@ function hosting_api_backups($site, $limit, $after) {
       'created' => (int) $row->timestamp,
       // The one half a partial backup holds; NULL for any other.
       'only' => isset($holds[$mode]) ? $holds[$mode] : NULL,
+      // Whether its file can be read now; NULL for who may not read it.
+      'ready' => $may_read ? hosting_api_backup_file((array) $row) !== FALSE : NULL,
     );
   }
   return array('backups' => $backups, 'next' => $next ? $next->timestamp . '-' . $next->bid : NULL);
