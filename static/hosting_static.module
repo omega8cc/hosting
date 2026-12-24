@@ -1106,10 +1106,12 @@ function hosting_static_post_hosting_static_rename_task($task, $data) {
     $site->ssl_enabled = isset($carry['static_carry_ssl_enabled']) ? (int) $carry['static_carry_ssl_enabled'] : 0;
     $site->ssl_key = 0;
     if ($site->ssl_enabled) {
-      // By name and not by number: the Delete dropped the row of the site's
-      // key and left its folder, with the certificate, in place.
-      $site->ssl_key = HOSTING_SSL_CUSTOM_KEY;
+      // By name: the Delete dropped the row of the site's key and left its
+      // folder, with the certificate, in place. The row is still there when
+      // another site uses the certificate as well; then it stays as it is.
       $site->ssl_key_new = hosting_ssl_filter_key(($row && $row->source_ssl_key !== '') ? $row->source_ssl_key : $site->title);
+      $cid = db_query("SELECT cid FROM {hosting_ssl_cert} WHERE ssl_key = :key", array(':key' => $site->ssl_key_new))->fetchField();
+      $site->ssl_key = $cid ? $cid : HOSTING_SSL_CUSTOM_KEY;
     }
   }
 

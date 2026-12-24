@@ -41,7 +41,7 @@ function hook_hosting_site_options_alter(&$return, $node) {
   //if ($node->ssl_enabled != 0) {
   if (isset($node->ssl_enabled) && $node->ssl_enabled) {
 
-    $keys = hosting_ssl_get_keys($node->client, TRUE);
+    $keys = hosting_ssl_get_site_keys($node);
 
     // return the list of valid keys, including the special 'new key' option.
     $return['ssl_key'] = array_keys($keys);
