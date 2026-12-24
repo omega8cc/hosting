@@ -366,6 +366,22 @@ function hosting_client_node_access_records($node) {
 }
 
 /**
+ * Implements hook_node_update().
+ *
+ * The tasks of a site given to another client go along: their logs are not
+ * for the former client any more.
+ */
+function hosting_client_node_update($node) {
+  if ($node->type != 'site' || !isset($node->original->client)) {
+    return;
+  }
+  $client = db_query("SELECT client FROM {hosting_site} WHERE vid = :vid", array(':vid' => $node->vid))->fetchField();
+  if ($client && $client != $node->original->client) {
+    hosting_client_write_access($node->nid);
+  }
+}
+
+/**
  * Write the access rows of a site or platform, and of its tasks, again.
  *
  * They are stored when a node is saved, and a task takes those of the node it
