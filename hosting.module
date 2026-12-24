@@ -2091,7 +2091,9 @@ function hosting_modules_disabled($modules) {
   $features = hosting_get_features();
   $disable = array();
   foreach ($features as $feature => $info) {
-    if (in_array($info['module'], $modules) && variable_get('hosting_feature_' . $feature, TRUE)) {
+    // Whatever the feature's variable says: the form saves "off" for one that
+    // is on only because another feature needs it.
+    if (in_array($info['module'], $modules)) {
       $disable[$info['module']] = $feature;
     }
   }
