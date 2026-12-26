@@ -192,6 +192,11 @@ function hosting_api_routes() {
     'POST platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_edit', 'body' => array_merge(array('revision'), $platform), 'write' => 'platform'),
     'POST platforms/%/remove-record' => array('file' => 'platform', 'callback' => 'hosting_api_platform_remove_record', 'body' => array('confirm'), 'write' => 'platform'),
     'GET options/platform' => array('file' => 'platform', 'callback' => 'hosting_api_platform_options'),
+    // A whole platform at once.
+    'GET platforms/%/upgrade-all' => array('file' => 'whole', 'callback' => 'hosting_api_whole_upgrade_read'),
+    'POST platforms/%/upgrade-all' => array('file' => 'whole', 'callback' => 'hosting_api_whole_upgrade_start', 'body' => array('to', 'build_mode', 'build_version', 'build_scope', 'build_level', 'build_security', 'build_name'), 'write' => 'platform'),
+    'GET platforms/%/move-sites' => array('file' => 'whole', 'callback' => 'hosting_api_whole_move_read', 'query' => array('to', 'after')),
+    'POST platforms/%/move-sites' => array('file' => 'whole', 'callback' => 'hosting_api_whole_move_start', 'body' => array('to', 'sites', 'record', 'next'), 'write' => 'platform'),
     'GET platforms/%/packages' => array('file' => 'package', 'callback' => 'hosting_api_package_platform', 'query' => array('name', 'type', 'after', 'rows', 'state')),
     'GET sites/%/packages' => array('file' => 'package', 'callback' => 'hosting_api_package_site', 'query' => array('name', 'type', 'state', 'after', 'rows')),
     'GET sites/%/options/migrate/%' => array('file' => 'package', 'callback' => 'hosting_api_package_compare'),

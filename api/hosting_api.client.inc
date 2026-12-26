@@ -664,11 +664,14 @@ function hosting_api_row_limit($sent) {
  * The bookmark holds the name and the number of the last row, so the list goes
  * on in the right place also when that row is gone meanwhile.
  *
+ * @param int|null $limit
+ *   How many rows a page has where the caller has no say in it.
+ *
  * @return array
  *   The rows, and the bookmark of the next page or NULL.
  */
-function hosting_api_page_by_name($query, $sent, $name, $number) {
-  $limit = hosting_api_row_limit($sent);
+function hosting_api_page_by_name($query, $sent, $name, $number, $limit = NULL) {
+  $limit = $limit === NULL ? hosting_api_row_limit($sent) : $limit;
   if (isset($sent['after'])) {
     $mark = array();
     if (!preg_match('/^([1-9][0-9]{0,9})-(.{0,255})$/Dsu', $sent['after'], $mark)) {

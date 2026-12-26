@@ -456,10 +456,35 @@ function hosting_api_platform_facts($platform) {
       'docroot' => hosting_api_platform_field($platform, 'field_composer_project_docroot'),
     ) : NULL,
     'tasks' => hosting_api_site_tasks($platform),
+  ) + hosting_api_platform_family($platform) + array(
     'edit' => hosting_api_platform_editable($platform),
     'delete' => hosting_api_platform_deletable($platform),
     'remove_record' => hosting_api_platform_record($platform),
   );
+}
+
+/**
+ * The platform it was built from, and the last ones built from it.
+ *
+ * @return array
+ *   - built_from: NULL, or the other one's number and name.
+ *   - successors: up to three, the newest first, each with its release.
+ */
+function hosting_api_platform_family($platform) {
+  $facts = array('built_from' => NULL, 'successors' => array());
+  // The permission of the line "Newer version" on the platform's page.
+  if (!function_exists('hosting_tasks_extra_platform_successor_family') || !user_access('create platform_successor task')) {
+    return $facts;
+  }
+  $family = hosting_tasks_extra_platform_successor_family($platform);
+  if ($family['from']) {
+    $facts['built_from'] = hosting_api_reference($family['from']->platform->nid);
+  }
+  foreach ($family['built'] as $built) {
+    $release = hosting_tasks_extra_platform_release($built->platform);
+    $facts['successors'][] = hosting_api_reference($built->platform->nid) + array('release' => $release === '' ? NULL : hosting_api_text($release));
+  }
+  return $facts;
 }
 
 /**
