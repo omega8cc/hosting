@@ -136,6 +136,8 @@ function hosting_api_session_facts($account, $sign_in) {
     'may' => array(
       'list_sites' => user_access('view site'),
       'make_site' => hosting_menu_access('site', 'site'),
+      // One task for several sites at once.
+      'bulk' => user_access('view site') && user_access('administer sites'),
       'list_tasks' => user_access('access task logs'),
       'list_clients' => user_access('view client'),
       'make_client' => hosting_api_page_is_open('node/add/client'),
