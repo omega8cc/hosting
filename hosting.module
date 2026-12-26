@@ -308,12 +308,37 @@ function hosting_host_keeps_task($node, $task) {
  *
  * Two of the ways to cancel a person hide or delete every record that person
  * is the author of, sites, platforms and clients among them, and ask nothing
- * that guards such a record. A hosted panel offers them to its host alone; the
- * form refuses a way it does not offer.
+ * that guards such a record. A hosted panel offers them to its host alone.
  */
 function hosting_user_cancel_methods_alter(&$methods) {
   if (hosting_host_is_away()) {
     unset($methods['user_cancel_block_unpublish'], $methods['user_cancel_delete']);
+  }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for user_cancel_confirm_form().
+ */
+function hosting_form_user_cancel_confirm_form_alter(&$form, &$form_state) {
+  $form['#validate'][] = 'hosting_user_cancel_validate';
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for user_multiple_cancel_confirm().
+ */
+function hosting_form_user_multiple_cancel_confirm_alter(&$form, &$form_state) {
+  $form['#validate'][] = 'hosting_user_cancel_validate';
+}
+
+/**
+ * Takes only a way the form offers.
+ *
+ * The ways are single radio buttons, whose value Drupal takes as it comes.
+ */
+function hosting_user_cancel_validate($form, &$form_state) {
+  $way = isset($form_state['values']['user_cancel_method']) ? $form_state['values']['user_cancel_method'] : '';
+  if (hosting_host_is_away() && !(is_string($way) && isset($form['user_cancel_method'][$way]['#return_value']))) {
+    form_set_error('user_cancel_method', t('Only your host cancels a person this way: it takes the records of that person along.'));
   }
 }
 
