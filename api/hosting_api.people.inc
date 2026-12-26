@@ -109,10 +109,12 @@ function hosting_api_person_edit($request) {
   });
   unset($body['revision']);
   $account = hosting_api_person_change($account, $body);
+  // Before anything else is asked of the panel, which says things as well.
+  $warnings = hosting_api_form_warnings();
   return array(
     'object' => $account->uid,
     'task' => 0,
-    'data' => array('person' => hosting_api_person_facts($account), 'warnings' => hosting_api_form_warnings()),
+    'data' => array('person' => hosting_api_person_facts($account), 'warnings' => $warnings),
   );
 }
 
@@ -142,6 +144,7 @@ function hosting_api_person_several($request) {
   $active = $body['type'] === 'unblock';
   $done = 0;
   $left_out = array();
+  $warnings = array();
   foreach (array_unique($uids) as $uid) {
     // A change that person makes at this moment would write the old state back.
     // The lock is let go at the end of the request, after everything is saved.
@@ -157,12 +160,13 @@ function hosting_api_person_several($request) {
     }
     // What the panel's list does: its form knows only the people of its page.
     call_user_func($active ? 'user_user_operations_unblock' : 'user_user_operations_block', array($uid));
+    $warnings = array_merge($warnings, hosting_api_form_warnings());
     if (!$active) {
       hosting_api_person_end_sessions($uid);
     }
     $done++;
   }
-  return array('object' => 0, 'task' => 0, 'data' => array('done' => $done, 'left_out' => $left_out));
+  return array('object' => 0, 'task' => 0, 'data' => array('done' => $done, 'left_out' => $left_out, 'warnings' => array_values(array_unique($warnings))));
 }
 
 /**
