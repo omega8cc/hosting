@@ -149,8 +149,9 @@ function hosting_api_task_available($request) {
     }
     else {
       $form = $task['asks'] ? hosting_api_task_look($site, $type) : array();
-      $task['fields'] = hosting_api_task_offer($fields, hosting_api_task_controls($form));
-      $task['notes'] = hosting_api_task_notes($form);
+      $controls = hosting_api_task_controls($form);
+      $task['fields'] = hosting_api_task_offer($fields, $controls);
+      $task['notes'] = hosting_api_task_notes($form, $controls);
     }
     $tasks[] = $task;
   }
@@ -171,15 +172,18 @@ function hosting_api_task_closed($site, $type) {
   if (hosting_api_task_is_open($site, $type)) {
     $waiting = hosting_task_outstanding($site->nid, $type);
     if ($waiting) {
-      return node_load($waiting)->task_status == HOSTING_TASK_PROCESSING ? 'It is running now.' : 'It is waiting to run.';
+      return hosting_api_task_waits($waiting);
     }
     if (hosting_api_task_is_on_backups_page($site, $type) && hosting_api_backup_task($site->nid)) {
       return 'A task for the backups of this site has not ended yet.';
     }
     return '';
   }
-  if (hosting_task_outstanding($site->nid, 'delete')) {
-    return NULL;
+  $deleting = hosting_task_outstanding($site->nid, 'delete');
+  if ($deleting) {
+    // The panel closes everything then. That Delete is in its place, all else
+    // is over unless it is cancelled.
+    return $type === 'delete' && user_access('create delete task') ? hosting_api_task_waits($deleting) : NULL;
   }
   // The panel's own rules, asked about the site as it would be enabled.
   $words = array(
@@ -195,23 +199,30 @@ function hosting_api_task_closed($site, $type) {
 }
 
 /**
+ * What is said of a task that has not ended.
+ */
+function hosting_api_task_waits($nid) {
+  return node_load($nid)->task_status == HOSTING_TASK_PROCESSING ? 'It is running now.' : 'It is waiting to run.';
+}
+
+/**
  * How the last task of each type ended on a site or platform, keyed by type.
  *
- * One that was cancelled before it ran is none. The number is for who may list
- * tasks, as beside the site.
+ * One that was cancelled before it ran is none. Its number and time are for who
+ * may list tasks, as beside the site.
  */
 function hosting_api_task_last_ended($nid) {
   $shown = user_access('access task logs');
   $last = array();
-  $rows = db_query('SELECT t.nid, t.task_type, t.task_status, t.executed, t.delta FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE t.rid = :nid AND t.executed > 0 ORDER BY t.vid', array(':nid' => $nid));
+  $rows = db_query('SELECT t.nid, t.task_type, t.task_status, t.executed, t.delta FROM {hosting_task} t INNER JOIN (
+    SELECT MAX(e.vid) AS vid FROM {hosting_task} e WHERE e.rid = :nid AND e.executed > 0 AND e.task_status IN (:ended) GROUP BY LEFT(e.task_type, 64)
+    ) l ON l.vid = t.vid', array(':nid' => $nid, ':ended' => array(HOSTING_TASK_SUCCESS, HOSTING_TASK_WARNING, HOSTING_TASK_ERROR)));
   foreach ($rows as $row) {
-    if (hosting_api_task_is_finished($row->task_status)) {
-      $last[$row->task_type] = array(
-        'nid' => $shown ? (int) $row->nid : NULL,
-        'status' => hosting_api_task_status($row->task_status),
-        'finished' => (int) $row->executed + (int) $row->delta,
-      );
-    }
+    $last[$row->task_type] = array(
+      'nid' => $shown ? (int) $row->nid : NULL,
+      'status' => hosting_api_task_status($row->task_status),
+      'finished' => $shown ? (int) $row->executed + (int) $row->delta : NULL,
+    );
   }
   return $last;
 }
@@ -650,25 +661,53 @@ function hosting_api_task_look($site, $type) {
 /**
  * The plain texts of a dialog that stand between its fields, in their order.
  *
- * Without the first one, which is the description of the task.
+ * As the dialog opens, and without the first one, which is the description of
+ * the task. A paragraph or an item of a list is a text of its own; steps that
+ * name each other by number keep it.
  */
-function hosting_api_task_notes($form) {
+function hosting_api_task_notes($form, $controls) {
   $notes = array();
   foreach (element_children($form, TRUE) as $key) {
     $child = $form[$key];
-    if ((isset($child['#access']) && !$child['#access']) || in_array($key, array('help', 'actions'), TRUE)) {
+    if ((isset($child['#access']) && !$child['#access']) || in_array($key, array('help', 'actions'), TRUE) || hosting_api_task_is_hidden($child, $controls)) {
       continue;
     }
     if (isset($child['#markup'])) {
-      $text = hosting_api_task_words($child['#markup']);
-      $title = isset($child['#title']) ? hosting_api_task_words($child['#title']) : '';
-      if ($text !== '') {
-        $notes[] = $title === '' ? $text : $title . ': ' . $text;
+      $title = isset($child['#title']) ? hosting_api_task_words($child['#title']) . ': ' : '';
+      $markup = preg_replace_callback('#<ol\b.*?</ol>#is', function ($list) {
+        $number = 0;
+        return preg_replace_callback('#<li\b[^>]*>#i', function ($item) use (&$number) {
+          return $item[0] . ++$number . '. ';
+        }, $list[0]);
+      }, $child['#markup']);
+      foreach (preg_split('#</?(?:p|div|br|ol|ul|li|h[1-6]|table|tr|td|th)\b[^>]*>#i', $markup) as $text) {
+        $text = hosting_api_task_words($text);
+        if ($text !== '') {
+          $notes[] = $title . $text;
+          $title = '';
+        }
       }
     }
-    $notes = array_merge($notes, hosting_api_task_notes($child));
+    $notes = array_merge($notes, hosting_api_task_notes($child, $controls));
   }
   return $notes;
+}
+
+/**
+ * Whether the page hides a part of a dialog until something is chosen.
+ */
+function hosting_api_task_is_hidden($element, $controls) {
+  $shown = isset($element['#states']['visible']) ? $element['#states']['visible'] : array();
+  foreach ($shown as $selector => $wanted) {
+    $name = array();
+    if (is_array($wanted) && isset($wanted['value']) && preg_match('/^:input\[name="([^"]+)"\]$/D', $selector, $name)) {
+      $control = rtrim(str_replace('[', '][', $name[1]), ']');
+      if (!isset($controls[$control]['#value']) || (string) $controls[$control]['#value'] !== (string) $wanted['value']) {
+        return TRUE;
+      }
+    }
+  }
+  return FALSE;
 }
 
 /**

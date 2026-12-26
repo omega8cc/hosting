@@ -360,11 +360,11 @@ function hosting_api_last_tasks($nids) {
   if (!$nids) {
     return array();
   }
-  // Found in the index alone, however many tasks a site has had.
-  $vids = db_query('SELECT MAX(vid) FROM {hosting_task} WHERE rid IN (:nids) GROUP BY rid', array(':nids' => $nids))->fetchCol();
+  // The one asked for last, as in every list: what waits behind one that runs.
+  $last = db_query('SELECT MAX(nid) FROM {hosting_task} WHERE rid IN (:nids) GROUP BY rid', array(':nids' => $nids))->fetchCol();
   $tasks = array();
-  if ($vids) {
-    $rows = hosting_api_task_columns(hosting_api_task_query())->condition('n.vid', $vids, 'IN')->execute()->fetchAll();
+  if ($last) {
+    $rows = hosting_api_task_columns(hosting_api_task_query())->condition('n.nid', $last, 'IN')->execute()->fetchAll();
     foreach (hosting_api_task_rows_facts($rows) as $i => $facts) {
       $tasks[$rows[$i]->rid] = $facts;
     }
