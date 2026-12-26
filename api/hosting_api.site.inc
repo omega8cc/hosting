@@ -61,6 +61,7 @@ function hosting_api_site_options($request) {
     }
   }
   $choices = hosting_api_site_choose($sent);
+  $choices['platform'] = hosting_api_site_platforms($sent['profile'], $choices['platform']);
   $controls = hosting_api_site_form_controls(hosting_api_site_blank(), hosting_api_site_values($sent));
   $fields = array();
   foreach (hosting_api_site_offer($controls) as $name => $offer) {
@@ -327,6 +328,36 @@ function hosting_api_site_choose(&$sent) {
     }
   }
   return $choices;
+}
+
+/**
+ * The platforms this person may choose for a new site of a profile.
+ *
+ * Drupal and Backdrop share a profile's name, and the panel checks a choice
+ * against the platforms of one system: that of the platform chosen. Its form
+ * shows those of both, and so does this list. One of each further system is
+ * asked for as if it were chosen, and brings the others of that system; what
+ * the panel keeps out of its lists stays out of this one.
+ *
+ * @param int $profile
+ *   The profile.
+ * @param array $platforms
+ *   The platforms of the system already chosen.
+ *
+ * @return array
+ *   The numbers of all of them.
+ */
+function hosting_api_site_platforms($profile, $platforms) {
+  $account = user_load($GLOBALS['user']->uid);
+  foreach (hosting_site_open_platforms(array_keys(hosting_get_profile_platforms($profile)), $account) as $nid) {
+    if (!in_array($nid, $platforms)) {
+      $offered = hosting_site_available_options((object) array('type' => 'site', 'profile' => $profile, 'platform' => $nid));
+      if (in_array($nid, $offered['platform'])) {
+        $platforms = array_merge($platforms, array_diff($offered['platform'], $platforms));
+      }
+    }
+  }
+  return $platforms;
 }
 
 /**
