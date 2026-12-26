@@ -45,8 +45,8 @@ function hosting_ssl_permission() {
  * Return a list of servers which have SSL enabled web services.
  *
  * Every one of them, whoever asks: a client may see no server, and its sites
- * with HTTPS can still go to any platform on such a server. The numbers are
- * for a check only, never to be shown or offered.
+ * with HTTPS can still go to the platforms open to it on such a server. The
+ * numbers are for a check only, never to be shown or offered.
  */
 function hosting_ssl_get_servers() {
   $servers = hosting_get_servers('http', FALSE);
