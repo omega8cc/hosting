@@ -302,8 +302,9 @@ function hosting_get_features($refresh = FALSE) {
       if (isset($module_cache[$info['module']]->info['required']) && $module_cache[$info['module']]->info['required']) {
         $features[$feature]['status'] = HOSTING_FEATURE_REQUIRED;
       }
-      // A module that is new in the code is not in the table yet.
-      $features[$feature]['enabled'] = isset($module_cache[$info['module']]->status) ? $module_cache[$info['module']]->status : 0;
+      // A module that is new in the code is not in the table yet. It is off, as
+      // the table says it: Provision tells '0' from what is not known.
+      $features[$feature]['enabled'] = isset($module_cache[$info['module']]->status) ? $module_cache[$info['module']]->status : '0';
       $features[$feature]['package'] = $module_cache[$info['module']]->info['package'];
       $features[$feature]['dependencies']['modules'] = $module_cache[$info['module']]->info['dependencies'];
       // Generate a list of features keyed by module name.
