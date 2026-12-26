@@ -204,7 +204,8 @@ function hosting_api_task_closed($node, $type) {
   if ($deleting) {
     // The panel closes everything then. That Delete is in its place, all else
     // is over unless it is cancelled.
-    return $type === 'delete' && user_access('create delete task') ? hosting_api_task_waits($deleting) : NULL;
+    $may = $type === 'delete' && user_access('create delete task') && node_access($node->type === 'platform' ? 'update' : 'view', $node);
+    return $may ? hosting_api_task_waits($deleting) : NULL;
   }
   // The panel's own rules, asked about the site as it would be enabled.
   $words = array(
@@ -321,6 +322,9 @@ function hosting_api_task_retry($request) {
   );
   if (!isset($types[$task->task_type]) && !in_array($task->task_type, $more[$object->type], TRUE)) {
     hosting_api_refuse('not_allowed', 'This task is not repeated here.');
+  }
+  if ($task->task_type !== 'verify' && hosting_api_task_is_panels_own($object)) {
+    hosting_api_refuse('not_allowed', 'The panel\'s own site and platform take a Verify and nothing else.');
   }
   if (!empty($task->task_args['upgrade_run']) && empty($task->task_args['queued_alone'])) {
     // The queue would take it and end it at once.
@@ -469,8 +473,7 @@ function hosting_api_task_is_open($node, $type) {
   if (!isset($known[$type]) || !empty($known[$type]['hidden'])) {
     return FALSE;
   }
-  if ($node->type === 'platform' && $type !== 'verify' && hosting_api_is_panel_platform($node)) {
-    // The code this panel runs on takes a Verify and nothing else, of nobody.
+  if ($type !== 'verify' && hosting_api_task_is_panels_own($node)) {
     return FALSE;
   }
   if (hosting_api_task_is_on_backups_page($node, $type)) {
@@ -479,6 +482,15 @@ function hosting_api_task_is_open($node, $type) {
       && !hosting_task_outstanding($node->nid, 'delete');
   }
   return hosting_task_type_access($node, $type);
+}
+
+/**
+ * Whether this is the panel's own site, or the code it runs on.
+ *
+ * They take a Verify and nothing else here, whoever asks.
+ */
+function hosting_api_task_is_panels_own($node) {
+  return $node->type === 'platform' ? hosting_api_is_panel_platform($node) : hosting_api_is_panel($node);
 }
 
 /**
@@ -522,18 +534,25 @@ function hosting_api_task_check_confirm($node, $type, $args, $body) {
     return;
   }
   if ($cutover) {
-    $names = isset($args['target_domain']) ? array($args['target_domain']) : array();
+    // As it was sent, and as the panel reads it.
+    $names = isset($args['target_domain']) ? array($args['target_domain'], hosting_site_get_domain($args['target_domain'])) : array();
   }
   else {
     $names = $node->type === 'site' ? array($node->title, hosting_site_canonical_url($node)) : array($node->title);
   }
-  $names = array_filter(array_map('trim', $names), 'strlen');
+  // A page shows two spaces as one, and nobody minds capitals.
+  $plain = function ($name) {
+    return drupal_strtolower(trim(preg_replace('/\s+/', ' ', $name)));
+  };
+  $names = array_filter($names, function ($name) use ($plain) {
+    return $plain($name) !== '';
+  });
   if (!$names) {
     // The dialog says itself that the domain is missing.
     return;
   }
-  $typed = isset($body['confirm']) && is_string($body['confirm']) ? drupal_strtolower(trim($body['confirm'])) : '';
-  if (!in_array($typed, array_map('drupal_strtolower', $names), TRUE)) {
+  $typed = isset($body['confirm']) && is_string($body['confirm']) ? $plain($body['confirm']) : '';
+  if (!in_array($typed, array_map($plain, $names), TRUE)) {
     hosting_api_refuse('invalid', '', array('confirm' => 'Type the name of what goes, to confirm: ' . hosting_api_text(reset($names))));
   }
 }
