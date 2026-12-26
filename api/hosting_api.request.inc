@@ -65,6 +65,7 @@ function hosting_api_codes() {
     'sign_in_failed' => array(401, 'The user name or the password is wrong.'),
     'second_factor_needed' => array(401, 'This account needs a code as the second step of its sign-in.'),
     'not_allowed' => array(403, 'You may not do this.'),
+    'second_step_first' => array(403, 'This account has to set up two-factor sign-in first.'),
     'not_found' => array(404, 'There is nothing here, or nothing you may see.'),
     'changed' => array(409, 'This was changed in the meantime.'),
     'task_running' => array(409, 'A task is running on it.'),
@@ -93,6 +94,7 @@ function hosting_api_parts() {
   return array(
     'clients',
     'people',
+    'second_step',
   );
 }
 
@@ -114,6 +116,8 @@ function hosting_api_parts() {
  * - lock: a word all calls share that come one at a time whoever makes them, and
  *   the function that refuses who may not make one, asked before they wait.
  * - asks password: TRUE where the current password is among what is sent.
+ * - second step: TRUE where it answers to who has to set up a second step of
+ *   the sign-in before anything else.
  */
 function hosting_api_routes() {
   // What a site has. Which of them a person may set is for the site form.
@@ -124,7 +128,7 @@ function hosting_api_routes() {
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
     'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address', 'code'), 'open' => TRUE),
-    'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE),
+    'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE, 'second step' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
     'GET sites' => array('file' => 'read', 'callback' => 'hosting_api_read_sites', 'query' => array('after')),
     'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'account'),
@@ -164,6 +168,14 @@ function hosting_api_routes() {
     'POST people/%/cancel' => array('file' => 'people', 'callback' => 'hosting_api_person_cancel', 'body' => array('way', 'confirm'), 'write' => 'person'),
     'GET options/person' => array('file' => 'people', 'callback' => 'hosting_api_person_options'),
     'POST account/name' => array('file' => 'people', 'callback' => 'hosting_api_person_own_name', 'body' => array('name'), 'write' => 'account'),
+    // The own second step. Three of the calls store nothing, so they need no
+    // request key and leave no record: a key and codes are in their answers.
+    'GET account/second-step' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_read', 'second step' => TRUE),
+    'POST account/second-step/begin' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_begin', 'body' => array('current'), 'second step' => TRUE),
+    'POST account/second-step/check' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_check', 'body' => array('setup', 'code', 'address'), 'second step' => TRUE),
+    'POST account/second-step/codes' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_codes', 'body' => array('current')),
+    'POST account/second-step/finish' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_finish', 'body' => array('setup'), 'write' => 'account', 'second step' => TRUE),
+    'POST account/second-step/off' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_off', 'body' => array('current'), 'write' => 'account', 'asks password' => TRUE),
   );
 }
 
@@ -293,7 +305,7 @@ function hosting_api_call() {
   // Whoever has not signed in is told so before the panel's state.
   $request = array('address' => $address, 'args' => $args, 'token' => $token, 'sign_in' => NULL);
   if (empty($route['open'])) {
-    $request['sign_in'] = hosting_api_resume_sign_in($token);
+    $request['sign_in'] = hosting_api_resume_sign_in($token, !empty($route['second step']));
   }
   if (empty($route['always'])) {
     hosting_api_check_open_for_person(empty($route['open']) && empty($route['in maintenance']));
@@ -464,10 +476,13 @@ function hosting_api_check_open_for_person($maintenance) {
 /**
  * The account a token belongs to, as whom the rest of the call runs.
  *
+ * @param bool $set_up
+ *   Whether the call is one for who has to set up a second step first.
+ *
  * @return object
  *   The row of the sign-in.
  */
-function hosting_api_resume_sign_in($token) {
+function hosting_api_resume_sign_in($token, $set_up = FALSE) {
   if ($token === '') {
     hosting_api_refuse('signed_out');
   }
@@ -486,15 +501,14 @@ function hosting_api_resume_sign_in($token) {
     hosting_api_forget($row);
     hosting_api_refuse('signed_out');
   }
-  // Whoever has to have a second step by now, and has none, gets as far here as
-  // in the panel. A new sign-in says what to do.
-  if (function_exists('tfa_basic_tfa_required') && variable_get('tfa_enabled', 0)
-    && tfa_basic_tfa_required($account) && !tfa_basic_enrolled($account)) {
-    hosting_api_forget($row);
-    hosting_api_refuse('signed_out');
-  }
   if (!user_access('use the panel interface')) {
     hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
+  }
+  // Whoever has to have a second step and has none gets as far here as in the
+  // panel: to setting it up, and out. Asked at each call, also of a sign-in from
+  // before the server wanted it.
+  if (!$set_up && hosting_api_lacks_second_step($account)) {
+    hosting_api_refuse('second_step_first');
   }
   if ($row->used <= REQUEST_TIME - 60) {
     try {
@@ -506,6 +520,14 @@ function hosting_api_resume_sign_in($token) {
     }
   }
   return $row;
+}
+
+/**
+ * Whether an account has to have a second step of its sign-in and has none.
+ */
+function hosting_api_lacks_second_step($account) {
+  return function_exists('tfa_basic_tfa_required') && variable_get('tfa_enabled', 0)
+    && tfa_basic_tfa_required($account) && !tfa_basic_enrolled($account);
 }
 
 /**

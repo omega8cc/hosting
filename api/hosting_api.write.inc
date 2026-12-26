@@ -80,7 +80,7 @@ function hosting_api_write($route, $request) {
   try {
     // Another change may have come first while this one waited: the person, the
     // sign-in, who may see what and the thing itself are read as they are now.
-    $request['sign_in'] = hosting_api_resume_sign_in($request['token']);
+    $request['sign_in'] = hosting_api_resume_sign_in($request['token'], !empty($route['second step']));
     entity_get_controller('node')->resetCache($read);
     $answer = hosting_api_earlier_answer($row);
     if (!$answer) {
