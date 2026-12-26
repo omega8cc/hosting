@@ -503,7 +503,7 @@ function hosting_api_platform_field($platform, $name) {
  *   NULL for who may change nothing of it.
  */
 function hosting_api_platform_editable($platform) {
-  if ($platform->platform_status == HOSTING_PLATFORM_DELETED || hosting_api_is_panel_platform($platform) || !hosting_api_page_is_open('node/' . $platform->nid . '/edit')) {
+  if (hosting_api_is_panel_platform($platform) || !hosting_api_page_is_open('node/' . $platform->nid . '/edit')) {
     return NULL;
   }
   return array('revision' => hosting_api_platform_revision($platform), 'fields' => hosting_api_platform_offer($platform));
