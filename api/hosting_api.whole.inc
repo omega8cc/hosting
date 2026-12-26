@@ -360,18 +360,16 @@ function hosting_api_whole_move_start($request) {
   $queued = 0;
   $left_out = array();
   $next = NULL;
-  $last = 0;
-  $nids = array_unique($nids);
-  sort($nids);
-  foreach ($nids as $nid) {
-    if ($nid <= (int) $after) {
+  // In the order they were sent: the queue takes them in it. To go on, the same
+  // list is sent again with how many of it were seen to.
+  foreach (array_values(array_unique($nids)) as $i => $nid) {
+    if ($i < (int) $after) {
       continue;
     }
-    if ($last && microtime(TRUE) - $start > HOSTING_API_BULK_SECONDS) {
-      $next = (string) $last;
+    if ($i > (int) $after && microtime(TRUE) - $start > HOSTING_API_BULK_SECONDS) {
+      $next = (string) $i;
       break;
     }
-    $last = $nid;
     $site = $nid > 0 ? node_load($nid) : FALSE;
     $why = hosting_api_whole_move_refusal($platform, $site, $to);
     if ($why === '') {
