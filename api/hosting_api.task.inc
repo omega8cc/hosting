@@ -181,18 +181,17 @@ function hosting_api_task_closed($site, $type) {
   if (hosting_task_outstanding($site->nid, 'delete')) {
     return NULL;
   }
-  // The panel's own rules asked about the site as it would be otherwise.
+  // The panel's own rules, asked about the site as it would be enabled.
   $words = array(
-    HOSTING_SITE_DISABLED => array('as' => HOSTING_SITE_ENABLED, 'not' => 'disable', 'why' => 'The site is disabled.'),
-    HOSTING_SITE_QUEUED => array('as' => HOSTING_SITE_ENABLED, 'not' => 'disable', 'why' => 'The site is not installed yet.'),
-    HOSTING_SITE_ENABLED => array('as' => HOSTING_SITE_DISABLED, 'not' => 'enable', 'why' => 'Disable the site first.'),
+    HOSTING_SITE_DISABLED => 'The site is disabled.',
+    HOSTING_SITE_QUEUED => 'The site is not installed yet.',
   );
-  if (!isset($words[$site->site_status]) || $words[$site->site_status]['not'] === $type) {
+  if (!isset($words[$site->site_status]) || $type === 'disable') {
     return NULL;
   }
-  $other = clone $site;
-  $other->site_status = $words[$site->site_status]['as'];
-  return hosting_api_task_is_open($other, $type) ? $words[$site->site_status]['why'] : NULL;
+  $enabled = clone $site;
+  $enabled->site_status = HOSTING_SITE_ENABLED;
+  return hosting_api_task_is_open($enabled, $type) ? $words[$site->site_status] : NULL;
 }
 
 /**
