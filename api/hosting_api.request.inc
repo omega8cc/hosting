@@ -100,6 +100,8 @@ function hosting_api_parts() {
     'clients',
     'people',
     'second_step',
+    'platforms',
+    'packages',
   );
 }
 
@@ -130,6 +132,14 @@ function hosting_api_routes() {
     'title', 'client', 'profile', 'platform', 'language', 'db_server',
     'aliases', 'redirection', 'cron_interval', 'basic_auth', 'ssl', 'git',
     'civicrm',
+  );
+  // What a platform has: the fields of every way to build one.
+  $platform = array(
+    'name', 'path', 'web_server', 'built', 'makefile', 'makefile_working_copy',
+    'managed_repository', 'managed_docroot', 'managed_reference', 'managed_pull',
+    'git_repository', 'git_reference', 'git_docroot',
+    'composer_project', 'composer_version', 'composer_docroot',
+    'composer_git_repository', 'composer_git_reference', 'composer_git_docroot',
   );
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
@@ -175,6 +185,16 @@ function hosting_api_routes() {
     'GET options/client' => array('file' => 'client', 'callback' => 'hosting_api_client_options'),
     'GET platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_read'),
     'POST platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_edit', 'body' => array('revision', 'add', 'remove'), 'write' => 'platform'),
+    // Platforms. One field for each control of the panel's form.
+    'GET platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_list', 'query' => array('name', 'kind', 'state', 'order', 'after', 'rows')),
+    'POST platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_create', 'body' => $platform, 'write' => 'account', 'lock' => array('platforms', 'hosting_api_platform_check_may_create')),
+    'GET platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_read', 'query' => array('with')),
+    'POST platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_edit', 'body' => array_merge(array('revision'), $platform), 'write' => 'platform'),
+    'POST platforms/%/remove-record' => array('file' => 'platform', 'callback' => 'hosting_api_platform_remove_record', 'body' => array('confirm'), 'write' => 'platform'),
+    'GET options/platform' => array('file' => 'platform', 'callback' => 'hosting_api_platform_options'),
+    'GET platforms/%/packages' => array('file' => 'package', 'callback' => 'hosting_api_package_platform', 'query' => array('name', 'type', 'after', 'rows', 'state')),
+    'GET sites/%/packages' => array('file' => 'package', 'callback' => 'hosting_api_package_site', 'query' => array('name', 'type', 'state', 'after', 'rows')),
+    'GET sites/%/options/migrate/%' => array('file' => 'package', 'callback' => 'hosting_api_package_compare'),
     // People: the accounts of the panel. None of them takes a role.
     'GET people' => array('file' => 'people', 'callback' => 'hosting_api_person_list', 'query' => array('name', 'status', 'role', 'after', 'rows')),
     'POST people' => array('file' => 'people', 'callback' => 'hosting_api_person_create', 'body' => array('name', 'mail', 'password', 'active', 'notify'), 'write' => 'account', 'lock' => array('people', 'hosting_api_person_check_may_create')),

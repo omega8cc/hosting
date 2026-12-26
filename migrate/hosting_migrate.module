@@ -331,9 +331,26 @@ function hosting_task_migrate_form($node) {
 }
 
 /**
- * Compare package schema versions between the current and target platform in temp tables
+ * Page callback: the packages of a site beside those of a platform.
  */
 function hosting_migrate_comparison($site, $target) {
+  return theme("hosting_migrate_comparison", array('packages' => hosting_migrate_comparison_packages($site, $target)));
+}
+
+/**
+ * Compare package schema versions between the current and target platform in temp tables
+ *
+ * @param object $site
+ *   The site node.
+ * @param int $target
+ *   The profile instance of the other platform.
+ *
+ * @return array
+ *   Keyed by package: its short_name, the versions and schemas on both sides,
+ *   whether it is enabled, and as status downgrade (its schema there is older),
+ *   missing (not there, or an older version), upgrade or same.
+ */
+function hosting_migrate_comparison_packages($site, $target) {
 
   // A site against a platform's profile instance, as the form links them.
   $current_tbl = _hosting_package_temporary_table($site->nid, 'site');
@@ -364,7 +381,7 @@ function hosting_migrate_comparison($site, $target) {
     $packages[$obj->nid] = $obj;
   }
 
-  return theme("hosting_migrate_comparison", array('packages' => $packages));
+  return $packages;
 }
 
 function _hosting_migrate_version_display($version, $schema = NULL, $status = NULL) {

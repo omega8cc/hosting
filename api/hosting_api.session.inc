@@ -139,6 +139,8 @@ function hosting_api_session_facts($account, $sign_in) {
       // One task for several sites at once.
       'bulk' => user_access('view site') && user_access('administer sites'),
       'list_tasks' => user_access('access task logs'),
+      'list_platforms' => user_access('view platform'),
+      'make_platform' => hosting_api_page_is_open('node/add/platform'),
       'list_clients' => user_access('view client'),
       'make_client' => hosting_api_page_is_open('node/add/client'),
       'list_people' => hosting_api_page_is_open('admin/people'),

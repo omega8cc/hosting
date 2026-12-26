@@ -23,7 +23,7 @@ define('HOSTING_API_CHOICES', 100);
  * Keyed by the field's name:
  * - the name of the form's control, as form_set_error() writes it.
  * - what it takes: text, secret (never given back), yes (true or false), ticks
- *   (some numbers of its choices).
+ *   (some numbers of its choices), choice (one of them).
  * - label: what it is called where the form leaves that to the page.
  */
 function hosting_api_client_fields($new) {
@@ -762,12 +762,46 @@ function hosting_api_form_offer($fields, $controls) {
     elseif ($field[1] === 'ticks') {
       $facts += array('value' => array(), 'choices' => array());
     }
+    elseif ($field[1] === 'choice') {
+      // Each by the interface's own word, or by its number.
+      $words = isset($field['words']) ? array_flip($field['words']) : NULL;
+      $facts += array('value' => NULL, 'choices' => array());
+      foreach ($control['#options'] as $option => $label) {
+        if ($words !== NULL && !isset($words[$option])) {
+          continue;
+        }
+        $value = $words === NULL ? (int) $option : $words[$option];
+        // The label alone, without the help some have below it.
+        $facts['choices'][] = array('value' => $value, 'label' => hosting_api_form_words(preg_replace('@<div\b.*$@s', '', $label)));
+        if ((string) $control['#value'] === (string) $option) {
+          $facts['value'] = $value;
+        }
+      }
+    }
+    elseif (!empty($field['address'])) {
+      $address = hosting_api_address($control['#value']);
+      $facts += array('value' => $address['value'], 'is_set' => $address['value'] !== NULL || $address['hidden']);
+    }
     else {
       $facts['value'] = strlen((string) $control['#value']) ? hosting_api_text($control['#value']) : NULL;
     }
     $offer[] = $facts;
   }
   return $offer;
+}
+
+/**
+ * An address as it may be told: not one with a login in it.
+ *
+ * @return array
+ *   - value: the address, or NULL.
+ *   - hidden: whether there is one that is not told.
+ */
+function hosting_api_address($address) {
+  $address = (string) $address;
+  // "git@host:project" names a user everybody has, and no password.
+  $plain = strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address);
+  return array('value' => $address !== '' && $plain ? hosting_api_text($address) : NULL, 'hidden' => $address !== '' && !$plain);
 }
 
 /**
@@ -797,6 +831,12 @@ function hosting_api_form_sent($sent, $fields) {
       case 'ticks':
         $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_int') === $value;
         $say = 'This has to be a list of numbers.';
+        break;
+
+      case 'choice':
+        $words = isset($fields[$name]['words']) ? $fields[$name]['words'] : NULL;
+        $right = $words === NULL ? is_int($value) && $value > 0 : is_string($value) && isset($words[$value]);
+        $say = $words === NULL ? 'This has to be a number.' : 'This has to be one of these words: ' . implode(', ', array_keys($words)) . '.';
         break;
 
       case 'secret':
@@ -837,6 +877,10 @@ function hosting_api_form_values($sent, $fields) {
 
       case 'secret':
         $value = array('pass1' => $value, 'pass2' => $value);
+        break;
+
+      case 'choice':
+        $value = (string) (isset($fields[$name]['words']) ? $fields[$name]['words'][$value] : $value);
         break;
 
       default:
@@ -892,7 +936,9 @@ function hosting_api_form_submit($form_id, $args, $values, $op, $sent, $fields, 
   }
   $names = array('email_confirm' => 'mail');
   foreach ($fields as $name => $field) {
-    $names[$field[0]] = $name;
+    foreach (array_merge(array($field[0]), isset($field['also']) ? $field['also'] : array()) as $control) {
+      $names[$control] = $name;
+    }
   }
   $said = array();
   foreach ($errors as $control => $text) {

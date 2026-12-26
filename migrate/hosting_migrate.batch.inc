@@ -240,6 +240,35 @@ function hosting_migrate_platform_submit_finished($success, $results, $operation
 }
 
 /**
+ * The install profile of a site as another platform has it.
+ *
+ * @return object|false
+ *   The package instance, of a renamed profile where the old name is gone, or
+ *   FALSE.
+ */
+function hosting_migrate_profile_instance($site, $platform) {
+  $instance = hosting_package_instance_load(
+    array(
+    'i.rid' => $platform,
+    'r.type' => 'platform',
+    'n.nid' => $site->profile,
+    'platform_own' => TRUE,
+  ));
+  if (!$instance) {
+    // Check if there is a possibly renamed profile available
+    $profile = node_load($site->profile);
+    $instance = hosting_package_instance_load(
+      array(
+      'i.rid' => $platform,
+      'r.type' => 'platform',
+      'p.old_short_name' => $profile->short_name,
+      'platform_own' => TRUE,
+    ));
+  }
+  return $instance;
+}
+
+/**
  * Batch comparison of site packages between platforms to determine
  * if the site can be migrated to the target platform or not.
  */
@@ -264,23 +293,7 @@ function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
     return;
   }
   // Determine whether the install profile is available on the target platform
-  $profile_instance = hosting_package_instance_load(
-    array(
-    'i.rid' => $target_platform,
-    'r.type' => 'platform',
-    'n.nid' => $site->profile,
-    'platform_own' => TRUE,
-  ));
-  if (!$profile_instance) {
-    // Check if there is a possibly renamed profile available
-    $profile_instance = hosting_package_instance_load(
-      array(
-      'i.rid' => $target_platform,
-      'r.type' => 'platform',
-      'p.old_short_name' => $profile->short_name,
-      'platform_own' => TRUE,
-    ));
-  }
+  $profile_instance = hosting_migrate_profile_instance($site, $target_platform);
   if ($profile_instance) {
     $status = hosting_package_comparison($site->nid, $profile_instance->iid, 'site', 'profile');
     $batch['form_state']['storage']['status'][$site->nid] = $status;
