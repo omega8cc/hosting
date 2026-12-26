@@ -109,6 +109,7 @@ function hosting_api_read_site_backups($request) {
   $site = hosting_api_node($request['args'][0], 'site');
   $after = isset($request['query']['after']) ? $request['query']['after'] : NULL;
   module_load_include('inc', 'hosting_api', 'hosting_api.task');
+  module_load_include('inc', 'hosting_api', 'hosting_api.client');
   return array(
     'site' => hosting_api_reference($site->nid),
     // As the site is now; a task that waits already is another question.
@@ -118,7 +119,7 @@ function hosting_api_read_site_backups($request) {
       'delete' => hosting_api_task_is_open($site, 'backup-delete'),
       'get' => hosting_api_backup_may_read($site),
     ),
-  ) + hosting_api_backups($site, HOSTING_API_ROWS, $after);
+  ) + hosting_api_backups($site, hosting_api_row_limit($request['query']), $after);
 }
 
 /**
@@ -381,7 +382,7 @@ function hosting_api_task_facts($task) {
     'queued_by' => hosting_api_plain(hosting_task_queued_by_label(isset($task->queued_by) ? $task->queued_by : '', $task->created)),
     'created' => (int) $task->created,
     'started' => $started,
-    'seconds' => ($started && hosting_api_task_is_finished($task->task_status)) ? (int) $task->delta : NULL,
+    'seconds' => ($started && isset($task->delta) && hosting_api_task_is_finished($task->task_status)) ? (int) $task->delta : NULL,
   );
 }
 
@@ -435,7 +436,7 @@ function hosting_api_is_panel($site) {
 function hosting_api_backups($site, $limit, $after) {
   // The panel offers no backups of its own site.
   if (hosting_api_is_panel($site)) {
-    return array('backups' => array(), 'next' => NULL);
+    return array('backups' => array(), 'next' => NULL, 'total' => 0);
   }
   $columns = array('bid', 'description', 'size', 'timestamp', 'filename');
   if (db_field_exists('hosting_site_backups', 'backup_mode')) {
@@ -479,7 +480,11 @@ function hosting_api_backups($site, $limit, $after) {
       'ready' => $may_read ? hosting_api_backup_file((array) $row) !== FALSE : NULL,
     );
   }
-  return array('backups' => $backups, 'next' => $next ? $next->timestamp . '-' . $next->bid : NULL);
+  return array(
+    'backups' => $backups,
+    'next' => $next ? $next->timestamp . '-' . $next->bid : NULL,
+    'total' => (int) db_query('SELECT COUNT(bid) FROM {hosting_site_backups} WHERE site = :nid', array(':nid' => $site->nid))->fetchField(),
+  );
 }
 
 /**

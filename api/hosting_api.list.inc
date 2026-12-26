@@ -97,9 +97,12 @@ function hosting_api_list_tasks($request) {
     }
   }
 
+  // Few are not done, and they have an index. The done ones are the whole
+  // history: their number may be a minute old.
   $totals = array_fill_keys(array_keys($states), 0);
   $count = clone $query;
-  $count->fields('t', array('task_status'))->groupBy('t.task_status');
+  $count->condition('t.task_status', array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING, HOSTING_TASK_ERROR), 'IN')
+    ->fields('t', array('task_status'))->groupBy('t.task_status');
   $count->addExpression('COUNT(n.nid)', 'tasks');
   foreach ($count->execute() as $row) {
     foreach ($states as $word => $codes) {
@@ -108,6 +111,7 @@ function hosting_api_list_tasks($request) {
       }
     }
   }
+  $totals['done'] = hosting_api_tasks_done($query, $states['done'], array_diff_key($sent, array_flip(array('state', 'order', 'after', 'rows'))));
   if ($state !== NULL) {
     $query->condition('t.task_status', $states[$state], 'IN');
   }
@@ -115,11 +119,11 @@ function hosting_api_list_tasks($request) {
   if ($order === 'type' || $order === 'status') {
     list($rows, $next) = hosting_api_page_by_word($query, $sent, $order === 'type' ? 't.task_type' : 't.task_status');
   }
-  elseif (array_diff_key($sent, array('type' => 1, 'by' => 1, 'after' => 1, 'rows' => 1, 'order' => 1))) {
+  elseif (!empty($sent['site']) || !empty($sent['object']) || ($state !== NULL && $state !== 'done')) {
     list($rows, $next) = hosting_api_page_by_number($query, $sent);
   }
   else {
-    // Nothing the database has an index for.
+    // Nothing that leaves few rows by an index.
     $limit = hosting_api_row_limit($sent);
     $rows = hosting_api_newest_tasks($query, $limit + 1, hosting_api_number($sent, 'after'));
     $next = hosting_api_cut($rows, $limit);
@@ -131,6 +135,28 @@ function hosting_api_list_tasks($request) {
     'total' => $state === NULL ? array_sum($totals) : $totals[$state],
     'totals' => $totals,
   );
+}
+
+/**
+ * How many tasks of a list are done, counted at most once a minute.
+ *
+ * @param array $filters
+ *   What the list was asked for, but for the state and the page.
+ */
+function hosting_api_tasks_done($query, $codes, $filters) {
+  global $user;
+  ksort($filters);
+  // Another person, or the same one with other clients, has a number of their
+  // own.
+  $key = 'hosting_api:done:' . $user->uid . ':' . hash('sha256', serialize(array($filters, node_access_grants('view', $user))));
+  $kept = cache_get($key);
+  if ($kept && $kept->expire > REQUEST_TIME) {
+    return (int) $kept->data;
+  }
+  $done = clone $query;
+  $done = hosting_api_count($done->condition('t.task_status', $codes, 'IN'));
+  cache_set($key, $done, 'cache', REQUEST_TIME + 60);
+  return $done;
 }
 
 /**
@@ -537,6 +563,12 @@ function hosting_api_overview_recent() {
       }
     }
   } while (count($rows) === $limit && $seen < HOSTING_API_LOOK_BACK);
+  if ($groups && count($rows) === $limit && $seen >= HOSTING_API_LOOK_BACK) {
+    // Not read to its end: whether the next one belongs to it as well.
+    $rest = hosting_api_newest_tasks(hosting_api_task_columns(hosting_api_task_query()), 1, $before);
+    $last = count($groups) - 1;
+    $groups[$last]['more'] = $rest && $rest[0]->task_type === $groups[$last]['type'] && (isset($rest[0]->queued_by) ? $rest[0]->queued_by : '') === $groups[$last]['who'];
+  }
 
   $rows = array();
   foreach ($groups as $group) {
@@ -551,6 +583,8 @@ function hosting_api_overview_recent() {
       'failed' => $groups[$i]['failed'],
       'first' => $groups[$i]['first'],
       'last' => $groups[$i]['last'],
+      // The reading back ended inside it: "count" and "first" are the least.
+      'more' => !empty($groups[$i]['more']),
       'task' => $facts,
     );
   }

@@ -141,7 +141,7 @@ function hosting_api_routes() {
     'POST sites/tasks' => array('file' => 'bulk', 'callback' => 'hosting_api_bulk_sites', 'body' => array('type', 'sites', 'all', 'expect', 'confirm', 'next'), 'write' => 'account'),
     'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site'),
     'POST sites/%' => array('file' => 'site', 'callback' => 'hosting_api_site_edit', 'body' => array_merge(array('revision'), $site), 'write' => 'site'),
-    'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after')),
+    'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after', 'rows')),
     'POST sites/%/backups/%/export' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export', 'write' => 'site'),
     'POST sites/%/backups/%/export/remove' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export_remove', 'write' => 'site'),
     'GET sites/%/backups/%/file' => array('file' => 'backup', 'callback' => 'hosting_api_backup_read', 'query' => array('from')),
