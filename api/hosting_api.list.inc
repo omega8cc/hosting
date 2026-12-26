@@ -143,7 +143,7 @@ function hosting_api_list_tasks($request) {
 }
 
 /**
- * How many tasks of a list are done, counted at most once a minute.
+ * How many tasks of a list are done, for a long one counted once a minute.
  *
  * @param array $filters
  *   What the list was asked for, but for the state and the page.
@@ -154,13 +154,17 @@ function hosting_api_tasks_done($query, $codes, $filters) {
   // Another person, or the same one with other clients, has a number of their
   // own.
   $key = 'hosting_api:done:' . $user->uid . ':' . hash('sha256', serialize(array($filters, node_access_grants('view', $user))));
-  $kept = cache_get($key);
+  // Those of one site or of one run are few, and a page waits for their end.
+  $few = !empty($filters['site']) || !empty($filters['object']) || !empty($filters['since']);
+  $kept = $few ? FALSE : cache_get($key);
   if ($kept && $kept->expire > REQUEST_TIME) {
     return (int) $kept->data;
   }
   $done = clone $query;
   $done = hosting_api_count($done->condition('t.task_status', $codes, 'IN'));
-  cache_set($key, $done, 'cache', REQUEST_TIME + 60);
+  if (!$few) {
+    cache_set($key, $done, 'cache', REQUEST_TIME + 60);
+  }
   return $done;
 }
 
@@ -201,7 +205,7 @@ function hosting_api_overview($request) {
   module_load_include('inc', 'hosting_api', 'hosting_api.facts');
   return array(
     'counts' => $counts,
-    'attention' => array_merge($sites && $tasks ? hosting_api_overview_failed() : array(), $sites ? hosting_api_overview_newer() : array()),
+    'attention' => array_merge($sites && $tasks ? hosting_api_overview_failed() : array(), $sites ? array_slice(hosting_api_overview_newer(), 0, 5) : array()),
     'recent' => $tasks ? hosting_api_overview_recent() : array(),
     'last_backup' => $sites ? hosting_api_overview_last_backup() : NULL,
     'usage' => hosting_api_overview_usage(),
@@ -555,6 +559,7 @@ function hosting_api_overview_recent() {
   $groups = array();
   $before = NULL;
   $seen = 0;
+  $whole = FALSE;
   do {
     $limit = $seen ? 500 : 50;
     $rows = hosting_api_newest_tasks(hosting_api_task_columns(hosting_api_task_query()), $limit, $before);
@@ -565,6 +570,7 @@ function hosting_api_overview_recent() {
       $last = count($groups) - 1;
       if ($last < 0 || $groups[$last]['type'] !== $row->task_type || $groups[$last]['who'] !== $who) {
         if ($last === 7) {
+          $whole = TRUE;
           break 2;
         }
         $groups[] = array('type' => $row->task_type, 'who' => $who, 'count' => 0, 'failed' => 0, 'last' => hosting_api_task_time($row), 'row' => $row);
@@ -577,7 +583,7 @@ function hosting_api_overview_recent() {
       }
     }
   } while (count($rows) === $limit && $seen < HOSTING_API_LOOK_BACK);
-  if ($groups && count($rows) === $limit && $seen >= HOSTING_API_LOOK_BACK) {
+  if ($groups && !$whole && count($rows) === $limit) {
     // Not read to its end: whether the next one belongs to it as well.
     $rest = hosting_api_newest_tasks(hosting_api_task_columns(hosting_api_task_query()), 1, $before);
     $last = count($groups) - 1;
@@ -644,17 +650,17 @@ function hosting_api_page_by_state($query, $sent) {
   $limit = hosting_api_row_limit($sent);
   if (isset($sent['after'])) {
     $mark = array();
-    if (!preg_match('/^(-?[0-9])\.([1-9][0-9]{0,9})-(.{0,255})$/Dsu', $sent['after'], $mark)) {
+    if (!preg_match('/^([1-9][0-9]{0,9})-(-?[0-9])-(.{0,255})$/Dsu', $sent['after'], $mark)) {
       hosting_api_refuse('bad_request', 'The field after takes the value of "next" from the answer before.');
     }
     $query->condition(db_or()
-      ->condition('s.status', $mark[1], '<')
-      ->condition(db_and()->condition('s.status', $mark[1])->condition('n.title', $mark[3], '>'))
-      ->condition(db_and()->condition('s.status', $mark[1])->condition('n.title', $mark[3])->condition('n.nid', $mark[2], '>')));
+      ->condition('s.status', $mark[2], '<')
+      ->condition(db_and()->condition('s.status', $mark[2])->condition('n.title', $mark[3], '>'))
+      ->condition(db_and()->condition('s.status', $mark[2])->condition('n.title', $mark[3])->condition('n.nid', $mark[1], '>')));
   }
   $rows = $query->orderBy('s.status', 'DESC')->orderBy('n.title')->orderBy('n.nid')->range(0, $limit + 1)->execute()->fetchAll();
   $next = hosting_api_cut($rows, $limit);
-  return array($rows, $next ? (int) $next->status . '.' . $next->nid . '-' . hosting_api_text($next->title) : NULL);
+  return array($rows, $next ? $next->nid . '-' . (int) $next->status . '-' . hosting_api_text($next->title) : NULL);
 }
 
 /**

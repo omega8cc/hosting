@@ -20,7 +20,7 @@ function hosting_api_site_more($site) {
     // Its links are the buttons of two tasks, which have places of their own.
     $updates = hosting_api_task_words(preg_replace(array('#<a\b[^>]*>.*?</a>#is', '#<br\s*/?>#i'), array('', ' '), $updates));
   }
-  $removable = hosting_api_client_deletable($site);
+  $removable = hosting_api_is_panel($site) ? NULL : hosting_api_client_deletable($site);
   if ($removable && $removable['why'] !== NULL) {
     $removable['why'] = hosting_api_task_words($removable['why']);
   }
@@ -168,7 +168,9 @@ function hosting_api_read_webhook($request) {
  */
 function hosting_api_remove_record($request) {
   $site = hosting_api_node($request['args'][0], 'site');
-  $state = hosting_api_client_deletable($site);
+  // The panel's own is never taken away here, whoever asks and wherever its
+  // folder is thought to be.
+  $state = hosting_api_is_panel($site) ? NULL : hosting_api_client_deletable($site);
   if (!$state) {
     hosting_api_refuse('not_allowed');
   }
@@ -223,6 +225,10 @@ function hosting_api_newer_releases() {
     INNER JOIN {hosting_package_instance} i ON i.rid = p.nid AND i.platform IN (0, p.nid)
     INNER JOIN {hosting_package} k ON k.nid = i.package_id
     WHERE k.package_type = 'platform' AND i.version <> '' AND p.status <> :deleted", array(':deleted' => HOSTING_PLATFORM_DELETED))->fetchAllAssoc('nid');
+  // One whose release is not known is neither older nor newer.
+  $platforms = array_filter($platforms, function ($platform) {
+    return preg_match('/^[0-9]/', $platform->version);
+  });
   if (!$platforms) {
     return $newer;
   }
