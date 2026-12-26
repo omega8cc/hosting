@@ -265,6 +265,7 @@ function hosting_api_task_queue($request) {
     hosting_api_refuse('not_allowed', 'This task cannot be started now, or not by you.');
   }
   $sent = hosting_api_task_sent(isset($request['body']['arguments']) ? $request['body']['arguments'] : array(), $types[$type]);
+  hosting_api_task_check_confirm($node, $type, $sent, $request['body']);
 
   $waiting = hosting_task_outstanding($nid, $type);
   if ($waiting) {
@@ -342,6 +343,7 @@ function hosting_api_task_retry($request) {
       hosting_api_refuse('not_allowed', 'The platform this task was for is not open to this site and to you now. Start a new one.');
     }
   }
+  hosting_api_task_check_confirm($object, $task->task_type, $task->task_args, $request['body']);
   // The panel's button for a type is off while one of it waits or runs.
   $waiting = hosting_task_outstanding($task->rid, $task->task_type);
   if ($waiting) {
@@ -499,6 +501,40 @@ function hosting_api_task_named($nid) {
     hosting_api_refuse('not_allowed', 'Only the tasks of sites and platforms are changed here.');
   }
   return $task;
+}
+
+/**
+ * Refuses a task that takes something away until its name was typed.
+ *
+ * A Delete and a purge take the object itself, a cutover the site that has the
+ * domain it is for.
+ *
+ * @param array $args
+ *   What the task is asked for with.
+ * @param array $body
+ *   What was sent, with "confirm" in it.
+ */
+function hosting_api_task_check_confirm($node, $type, $args, $body) {
+  $cutover = (bool) preg_match('/_cutover$/D', $type);
+  if (!$cutover && !in_array($type, array('delete', 'leftover_purge'), TRUE)) {
+    hosting_api_check_names(array_intersect_key($body, array('confirm' => 1)), array());
+    return;
+  }
+  if ($cutover) {
+    $names = isset($args['target_domain']) ? array($args['target_domain']) : array();
+  }
+  else {
+    $names = $node->type === 'site' ? array($node->title, hosting_site_canonical_url($node)) : array($node->title);
+  }
+  $names = array_filter(array_map('trim', $names), 'strlen');
+  if (!$names) {
+    // The dialog says itself that the domain is missing.
+    return;
+  }
+  $typed = isset($body['confirm']) && is_string($body['confirm']) ? drupal_strtolower(trim($body['confirm'])) : '';
+  if (!in_array($typed, array_map('drupal_strtolower', $names), TRUE)) {
+    hosting_api_refuse('invalid', '', array('confirm' => 'Type the name of what goes, to confirm: ' . hosting_api_text(reset($names))));
+  }
 }
 
 /**
