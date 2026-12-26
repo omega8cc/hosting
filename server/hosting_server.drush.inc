@@ -76,7 +76,7 @@ function hosting_server_post_hosting_verify_task($task, $data) {
     $task->ref->verified = REQUEST_TIME;
 
     $task->ref->server_status = HOSTING_SERVER_ENABLED;
-    node_save($task->ref);
+    hosting_task_ref_save($task);
   }
 }
 
@@ -84,9 +84,13 @@ function hosting_server_post_hosting_verify_task($task, $data) {
  * Implements hook_hosting_post_DELETE().
  */
 function hosting_server_post_hosting_delete_task($task, $data) {
+  // Called for the Delete of a site or platform as well, which saves itself.
+  if ($task->ref->type != 'server') {
+    return;
+  }
   $task->ref->server_status = HOSTING_SERVER_DELETED;
   $task->ref->no_verify = TRUE;
   $task->ref->services = array();
-  node_save($task->ref);
+  hosting_task_ref_save($task);
   hosting_context_delete($task->ref->nid);
 }

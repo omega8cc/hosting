@@ -348,6 +348,71 @@ function hosting_task_take($task) {
 }
 
 /**
+ * Read the object of a task again, before the hooks that end the task.
+ *
+ * It was loaded when the task began. What a person saved on its form since
+ * then is in the database, and a hook that saved the old copy put it back
+ * without a word.
+ *
+ * @param object $task
+ *   The running task. Its "ref" is the object as it is now; "ref_begun" is
+ *   the one the task began with, "ref_read" the one read here, by which
+ *   hosting_task_ref_save() knows what the hooks have changed.
+ */
+function hosting_task_ref_read($task) {
+  if (empty($task->ref->nid)) {
+    return;
+  }
+  $now = node_load($task->ref->nid, NULL, TRUE);
+  if (is_object($now)) {
+    $task->ref_begun = $task->ref;
+    $task->ref = $now;
+    $task->ref_read = clone $now;
+  }
+}
+
+/**
+ * Save what the hooks that end a task have changed on its object.
+ *
+ * The row is locked and the object read once more, so that an edit saved a
+ * moment ago stays: only the properties a hook of this task has changed are
+ * laid on it. A hook may leave its change to the save of a later one.
+ *
+ * @param object $task
+ *   The running task; its "ref" is the saved object afterwards.
+ */
+function hosting_task_ref_save($task) {
+  if (empty($task->ref_read)) {
+    // Called outside a running task.
+    node_save($task->ref);
+    return;
+  }
+  $transaction = hosting_task_node_lock($task->ref->nid);
+  $now = node_load($task->ref->nid, NULL, TRUE);
+  if (is_object($now)) {
+    foreach (get_object_vars($task->ref) as $name => $value) {
+      if (!property_exists($task->ref_read, $name) || $task->ref_read->$name !== $value) {
+        $now->$name = $value;
+      }
+    }
+    $task->ref = $now;
+  }
+  node_save($task->ref);
+}
+
+/**
+ * Hold the row of a node: whoever else saves it waits.
+ *
+ * @return object
+ *   The transaction, which ends with the last variable that holds it.
+ */
+function hosting_task_node_lock($nid) {
+  $transaction = db_transaction();
+  db_query('SELECT nid FROM {node} WHERE nid = :nid FOR UPDATE', array(':nid' => $nid))->fetchField();
+  return $transaction;
+}
+
+/**
  * Record this process as the runner of a task that is running.
  *
  * The final status is written only in the runner's shutdown handler, so one

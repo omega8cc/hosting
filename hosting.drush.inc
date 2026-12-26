@@ -165,6 +165,8 @@ function hosting_drush_import($alias) {
 
   if ($node = hosting_context_load($name)) {
     drush_log("Context {$name} already has an associated node. Updating {$node->type} node {$node->nid} instead.");
+    // As it is now, not as this process loaded it before the backend ran.
+    $node = node_load($node->nid, NULL, TRUE);
     $node->no_verify = TRUE;
     $known_contexts[$name] = $node->nid;
   }

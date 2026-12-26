@@ -479,6 +479,7 @@ function drush_hosting_task() {
  */
 function drush_hosting_task_rollback() {
   $task = &drush_get_context('HOSTING_TASK');
+  hosting_task_ref_read($task);
   $hook = sprintf("hosting_%s_task_rollback", str_replace('-', '_', $task->task_type));
   drush_log(dt('Invoking :hook hooks.', array(':hook' => $hook)));
   module_invoke_all($hook, $task, drush_get_context('HOSTING_DRUSH_OUTPUT'));
@@ -492,6 +493,7 @@ function drush_hosting_task_rollback() {
 function drush_hosting_post_hosting_task($task) {
   $task = &drush_get_context('HOSTING_TASK');
 
+  hosting_task_ref_read($task);
   $hook = sprintf("post_hosting_%s_task", str_replace('-', '_', $task->task_type));
   drush_log(dt('Invoking :hook hooks.', array(':hook' => $hook)));
   module_invoke_all($hook, $task, drush_get_context('HOSTING_DRUSH_OUTPUT'));
