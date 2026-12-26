@@ -31,6 +31,29 @@ module_load_include('inc', 'hosting_api', 'hosting_api.client');
  * - label: what it is called where the form leaves that to the page.
  */
 function hosting_api_task_types($kind = 'site') {
+  $yes = function ($control) {
+    return array('parameters][' . $control, 'yes', 'needed' => TRUE);
+  };
+  $git = array(
+    'git-pull' => array('reset_hard' => $yes('reset_hard')),
+    'git-checkout' => array(
+      'git_ref' => array('parameters][git_ref', 'text'),
+      'reset_hard' => $yes('reset_hard'),
+      'branch' => $yes('branch'),
+      'push' => $yes('push'),
+    ),
+    'git-tag' => array(
+      'git_ref' => array('parameters][git_ref', 'text'),
+      'push' => $yes('push'),
+      'checkout' => $yes('checkout'),
+    ),
+    'git-commit' => array(
+      // Left out, everything that was changed.
+      'files' => array('parameters][files', 'lines'),
+      'message' => array('parameters][message', 'text'),
+      'push' => $yes('push'),
+    ),
+  );
   if ($kind === 'platform') {
     return array(
       'verify' => array(),
@@ -39,7 +62,16 @@ function hosting_api_task_types($kind = 'site') {
       'dlock' => array(),
       'dunlock' => array(),
       'delete' => array(),
-    );
+      'platform_successor' => array(
+        'mode' => array('parameters][mode', 'text'),
+        'version' => array('parameters][version', 'text'),
+        'scope' => array('parameters][scope', 'text'),
+        'level' => array('parameters][level', 'text'),
+        'security' => array('parameters][security', 'yes'),
+        'name' => array('parameters][name', 'text'),
+      ),
+      'leftover_import' => array('leftover' => array('parameters][leftover', 'text', 'needed' => TRUE)),
+    ) + $git;
   }
   $name = array('parameters][new_uri', 'name', 'also' => array('title', 'new_uri'));
   $server = array('parameters][new_db_server', 'number');
@@ -56,9 +88,6 @@ function hosting_api_task_types($kind = 'site') {
   );
   $rename = array('new_uri' => $name);
   $cutover = array('target_domain' => array('parameters][target_domain', 'name'));
-  $yes = function ($control) {
-    return array('parameters][' . $control, 'yes', 'needed' => TRUE);
-  };
   return array(
     'verify' => array(),
     'enable' => array(),
@@ -100,25 +129,7 @@ function hosting_api_task_types($kind = 'site') {
     'txp_upgrade' => $copy,
     'txp_rename' => $rename,
     'txp_cutover' => $cutover,
-    'git-pull' => array('reset_hard' => $yes('reset_hard')),
-    'git-checkout' => array(
-      'git_ref' => array('parameters][git_ref', 'text'),
-      'reset_hard' => $yes('reset_hard'),
-      'branch' => $yes('branch'),
-      'push' => $yes('push'),
-    ),
-    'git-tag' => array(
-      'git_ref' => array('parameters][git_ref', 'text'),
-      'push' => $yes('push'),
-      'checkout' => $yes('checkout'),
-    ),
-    'git-commit' => array(
-      // Left out, everything that was changed.
-      'files' => array('parameters][files', 'lines'),
-      'message' => array('parameters][message', 'text'),
-      'push' => $yes('push'),
-    ),
-  );
+  ) + $git;
 }
 
 /**
@@ -746,8 +757,9 @@ function hosting_api_task_submit($node, $type, $sent, $fields) {
   if ($closed) {
     hosting_api_refuse('field_not_allowed', '', $closed);
   }
-  if ($type === 'drupal_upgrade') {
-    hosting_api_task_check_build($sent, isset($state['values']['parameters']['build_mode']) ? $state['values']['parameters']['build_mode'] : '');
+  if ($type === 'drupal_upgrade' || $type === 'platform_successor') {
+    $prefix = $type === 'drupal_upgrade' ? 'build_' : '';
+    hosting_api_task_check_build($sent, isset($state['values']['parameters'][$prefix . 'mode']) ? $state['values']['parameters'][$prefix . 'mode'] : '', $prefix);
   }
 
   $errors = form_get_errors();
@@ -761,19 +773,20 @@ function hosting_api_task_submit($node, $type, $sent, $fields) {
 }
 
 /**
- * Refuses what an upgrade would not look at when it builds a platform first.
+ * Refuses what a build of a newer platform would not look at.
  *
  * The page shows these once the way of building that uses them is chosen.
  *
  * @param string $mode
  *   The way it builds: what was sent, or what the dialog has chosen.
+ * @param string $prefix
+ *   What stands before the names: "build_" in the dialog of an upgrade.
  */
-function hosting_api_task_check_build($sent, $mode) {
-  $uses = array('build_version' => 'version', 'build_scope' => 'lock', 'build_level' => 'lock', 'build_security' => 'lock');
+function hosting_api_task_check_build($sent, $mode, $prefix = 'build_') {
   $idle = array();
-  foreach (array_intersect_key($uses, $sent) as $name => $way) {
-    if ($mode !== $way) {
-      $idle['arguments.' . $name] = 'This does nothing unless build_mode is ' . $way . '.';
+  foreach (array('version' => 'version', 'scope' => 'lock', 'level' => 'lock', 'security' => 'lock') as $name => $way) {
+    if (array_key_exists($prefix . $name, $sent) && $mode !== $way) {
+      $idle['arguments.' . $prefix . $name] = 'This does nothing unless ' . $prefix . 'mode is ' . $way . '.';
     }
   }
   if ($idle) {
