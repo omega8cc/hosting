@@ -149,8 +149,9 @@ function hosting_api_second_step_check($request) {
   $sealed = hosting_api_second_step_open($body, 'app');
   module_load_include('inc', 'hosting_api', 'hosting_api.session');
   hosting_api_believe_address($body['address']);
-  // One try at a time, or many at the same moment would count as few.
-  $lock = 'hosting_api:account:' . $account->uid;
+  // One try at a time, here and at the sign-in, or many at the same moment
+  // would count as few.
+  $lock = hosting_api_second_step_lock($account->uid);
   hosting_api_lock($lock);
   try {
     module_load_include('inc', 'tfa', 'tfa.form');

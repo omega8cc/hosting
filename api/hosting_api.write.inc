@@ -237,6 +237,9 @@ function hosting_api_write_once($route, $request, $row) {
   }
   // The end of the transaction: a commit that fails throws here.
   unset($transaction);
+  foreach (drupal_static('hosting_api_person_end_sessions', array()) as $uid) {
+    hosting_api_person_end_sessions($uid);
+  }
   if ($rid && !empty($done['once'])) {
     $answer['data'] = array_merge($answer['data'], $done['once']);
   }

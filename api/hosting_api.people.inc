@@ -380,8 +380,12 @@ function hosting_api_person_change($account, $body) {
  *
  * Drupal does that by itself when an account is blocked, removed or given
  * another password, but not in a request that may not touch its own session.
+ * hosting_api_write_once() asks for it again when the change is stored: a
+ * sign-in that began meanwhile has read the account as it was before.
  */
 function hosting_api_person_end_sessions($uid) {
+  $ended = &drupal_static(__FUNCTION__, array());
+  $ended[$uid] = $uid;
   drupal_save_session(TRUE);
   drupal_session_destroy_uid($uid);
   drupal_save_session(FALSE);
