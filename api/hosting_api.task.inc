@@ -172,7 +172,7 @@ function hosting_api_task_available($request) {
       $form = $task['asks'] ? hosting_api_task_look($node, $type) : array();
       $controls = hosting_api_task_controls($form);
       $task['fields'] = hosting_api_task_offer($fields, $controls);
-      $task['notes'] = hosting_api_task_notes($form, $controls);
+      $task['notes'] = array_merge(hosting_api_task_opening($form, $known[$type]), hosting_api_task_notes($form, $controls));
     }
     $tasks[] = $task;
   }
@@ -190,34 +190,86 @@ function hosting_api_task_available($request) {
  *   whatever becomes of it: then nothing is said of it.
  */
 function hosting_api_task_closed($node, $type) {
-  if (hosting_api_task_is_open($node, $type)) {
-    $waiting = hosting_task_outstanding($node->nid, $type);
-    if ($waiting) {
-      return hosting_api_task_waits($waiting);
-    }
+  $open = hosting_api_task_is_open($node, $type);
+  // One at work stands in its place, whatever the panel answers meanwhile: an
+  // Enable or a Go back that runs closes itself there.
+  $waiting = $open || hosting_api_task_may($node, $type) ? hosting_task_outstanding($node->nid, $type) : FALSE;
+  if ($waiting) {
+    return hosting_api_task_waits($waiting);
+  }
+  if ($open) {
     if (hosting_api_task_is_on_backups_page($node, $type) && hosting_api_backup_task($node->nid)) {
       return 'A task for the backups of this site has not ended yet.';
     }
     return '';
   }
-  $deleting = hosting_task_outstanding($node->nid, 'delete');
-  if ($deleting) {
-    // The panel closes everything then. That Delete is in its place, all else
-    // is over unless it is cancelled.
-    $may = $type === 'delete' && user_access('create delete task') && node_access($node->type === 'platform' ? 'update' : 'view', $node);
-    return $may ? hosting_api_task_waits($deleting) : NULL;
+  if (hosting_task_outstanding($node->nid, 'delete')) {
+    // The panel closes everything then: all else is over unless that Delete,
+    // which stands in its place, is cancelled.
+    return NULL;
+  }
+  $busy = hosting_api_task_successor_busy($node, $type);
+  if ($busy !== '') {
+    return $busy;
   }
   // The panel's own rules, asked about the site as it would be enabled.
   $words = array(
     HOSTING_SITE_DISABLED => 'The site is disabled.',
     HOSTING_SITE_QUEUED => 'The site is not installed yet.',
   );
-  if ($node->type !== 'site' || !isset($words[$node->site_status]) || $type === 'disable') {
+  if ($node->type !== 'site' || !isset($words[$node->site_status]) || ($type === 'disable' && $node->site_status == HOSTING_SITE_DISABLED)) {
     return NULL;
   }
   $enabled = clone $node;
   $enabled->site_status = HOSTING_SITE_ENABLED;
-  return hosting_api_task_is_open($enabled, $type) ? $words[$node->site_status] : NULL;
+  // What an Upgrade could go to is kept by the site's number alone, so for
+  // each of the two states it is asked anew.
+  drupal_static_reset('hosting_tasks_extra_drupal_upgrade_targets');
+  $open = hosting_api_task_is_open($enabled, $type);
+  drupal_static_reset('hosting_tasks_extra_drupal_upgrade_targets');
+  return $open ? $words[$node->site_status] : NULL;
+}
+
+/**
+ * Whether somebody has the panel's permission for a type on this object, be
+ * the task open at the moment or not.
+ */
+function hosting_api_task_may($node, $type) {
+  $known = hosting_available_tasks($node->type);
+  return isset($known[$type]) && empty($known[$type]['hidden'])
+    && user_access('create ' . $type . ' task')
+    && node_access($node->type === 'platform' ? 'update' : 'view', $node)
+    && ($type === 'verify' || !hosting_api_task_is_panels_own($node));
+}
+
+/**
+ * Why an Upgrade that could only build its platform first is closed now, or ''.
+ */
+function hosting_api_task_successor_busy($node, $type) {
+  if ($type !== 'drupal_upgrade' || !hosting_api_task_may($node, $type) || !function_exists('hosting_tasks_extra_platform_successor_busy') || $node->site_status != HOSTING_SITE_ENABLED) {
+    return '';
+  }
+  $busy = hosting_tasks_extra_platform_successor_busy($node->platform);
+  if (!$busy) {
+    return '';
+  }
+  // All that hosting_tasks_extra_drupal_upgrade_build_open() asks beside it.
+  $account = $GLOBALS['user'];
+  $platform = node_load($node->platform);
+  $found = hosting_tasks_extra_drupal_upgrade_targets($node, $account);
+  if (!in_array($found['state'], array('ready', 'not_ready', 'none'), TRUE)
+    || !hosting_tasks_extra_drupal_upgrade_build_access($account)
+    || !hosting_tasks_extra_build_include()
+    || !$platform || !in_array($platform->platform_status, array(HOSTING_PLATFORM_ENABLED, HOSTING_PLATFORM_LOCKED))
+    || !node_access('update', $platform)
+    || hosting_tasks_extra_platform_successor_built($platform) !== ''
+    || hosting_tasks_extra_platform_successor_shell_denied($platform, $account)) {
+    return '';
+  }
+  if ($busy === 'delete') {
+    return 'The platform of this site is being deleted.';
+  }
+  return $busy === 'platform_successor' ? "This platform's successor is being built." : "Another site's upgrade is building this platform's successor.";
 }
 
 /**
@@ -243,7 +295,8 @@ function hosting_api_task_last_ended($nid) {
     $last[$row->task_type] = array(
       'nid' => $shown ? (int) $row->nid : NULL,
       'status' => hosting_api_task_status($row->task_status),
-      'finished' => $shown ? (int) $row->executed + (int) $row->delta : NULL,
+      // One the queue gave up may have no length: then nobody knows when.
+      'finished' => $shown && $row->delta !== NULL ? (int) $row->executed + (int) $row->delta : NULL,
     );
   }
   return $last;
@@ -765,6 +818,19 @@ function hosting_api_task_look($node, $type) {
   form_clear_error();
   drupal_get_messages();
   return $form;
+}
+
+/**
+ * The text a dialog opens with, when a module has put its own in the place of
+ * the task's description.
+ */
+function hosting_api_task_opening($form, $known) {
+  if (!isset($form['help'])) {
+    return array();
+  }
+  $usual = isset($known['description']) ? array('#markup' => '<p>' . $known['description'] . '</p>') : array();
+  $opening = hosting_api_task_notes(array('opening' => $form['help']), array());
+  return $opening === hosting_api_task_notes(array('opening' => $usual), array()) ? array() : $opening;
 }
 
 /**
