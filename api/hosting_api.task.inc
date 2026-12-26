@@ -12,6 +12,7 @@
 
 module_load_include('inc', 'hosting_api', 'hosting_api.site');
 module_load_include('inc', 'hosting_api', 'hosting_api.backup');
+module_load_include('inc', 'hosting_api', 'hosting_api.client');
 
 /**
  * The types of tasks the interface offers for a site or a platform, and the
