@@ -121,6 +121,10 @@ function hosting_api_session_facts($account, $sign_in) {
     'may' => array(
       'list_sites' => user_access('view site'),
       'list_tasks' => user_access('access task logs'),
+      'list_clients' => user_access('view client'),
+      'make_client' => node_access('create', 'client'),
+      'list_people' => user_access('administer users'),
+      'change_name' => user_access('change own username') || user_access('administer users'),
     ),
     'signed_in' => (int) $sign_in->created,
     'ends_without_a_call' => (int) $sign_in->used + HOSTING_API_IDLE,

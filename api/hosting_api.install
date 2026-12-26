@@ -93,7 +93,7 @@ function hosting_api_schema() {
         'default' => '',
       ),
       'object' => array(
-        'description' => 'The node it was asked for, 0 while there is none.',
+        'description' => 'What it was asked for: a node, or behind "people" an account; 0 while there is none.',
         'type' => 'int',
         'unsigned' => TRUE,
         'not null' => TRUE,

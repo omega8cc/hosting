@@ -185,6 +185,25 @@ function hosting_api_tfa_basic_set_up($account) {
 }
 
 /**
+ * Implements hook_user_update().
+ *
+ * The sign-ins of a blocked account end with its browser sessions. Refused as
+ * long as it is blocked, they would open again once it is not.
+ */
+function hosting_api_user_update(&$edit, $account, $category) {
+  if (empty($account->status)) {
+    db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+  }
+}
+
+/**
+ * Implements hook_user_delete().
+ */
+function hosting_api_user_delete($account) {
+  db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+}
+
+/**
  * Implements hook_cron().
  *
  * Ended sign-ins go. Of a request, the answer is kept for a day and the record

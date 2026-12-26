@@ -56,9 +56,15 @@ function hosting_api_write($route, $request) {
     'created' => REQUEST_TIME,
   );
   hosting_api_check_takes_changes();
-  $lock = 'hosting_api:account:' . $uid;
+  $lock = 'hosting_api:' . (isset($route['lock']) ? $route['lock'] : 'account:' . $uid);
   $read = array();
-  if ($route['write'] !== 'account') {
+  if ($route['write'] === 'person') {
+    // As for a node: whom this person may not see is not there.
+    module_load_include('inc', 'hosting_api', 'hosting_api.people');
+    hosting_api_person($request['args'][0]);
+    $lock = 'hosting_api:person:' . $request['args'][0];
+  }
+  elseif ($route['write'] !== 'account') {
     // A thing this person may not see is not there, whoever works on it.
     module_load_include('inc', 'hosting_api', 'hosting_api.read');
     $node = hosting_api_node($request['args'][0], $route['write']);

@@ -31,6 +31,7 @@ function hosting_api_read_status($request) {
   $last = hosting_queue_last_run('dispatch');
   return array(
     'version' => HOSTING_API_VERSION,
+    'has' => hosting_api_parts(),
     'takes_changes' => $why === '',
     // The same word a refused change would carry.
     'why_not' => $why === '' ? NULL : $why,
