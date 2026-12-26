@@ -49,7 +49,8 @@ function hosting_api_list_sites($request) {
 }
 
 /**
- * GET tasks: the tasks the person may see, the newest first.
+ * GET tasks: the tasks the person may see, the newest first, or by type or
+ * status.
  */
 function hosting_api_list_tasks($request) {
   // The permission of the panel's own lists of tasks.
@@ -65,11 +66,16 @@ function hosting_api_list_tasks($request) {
     'done' => array(HOSTING_TASK_SUCCESS, HOSTING_TASK_WARNING),
   );
   $state = hosting_api_word($sent, 'state', array_keys($states));
+  $order = hosting_api_word($sent, 'order', array('newest', 'type', 'status'));
   $query = hosting_api_task_query();
-  $nid = hosting_api_number($sent, 'site');
-  if ($nid) {
-    hosting_api_node($nid, 'site');
-    $query->condition('t.rid', $nid);
+  // "site" takes the number of a site alone, "object" that of a platform too.
+  foreach (array('site' => array('site'), 'object' => array('site', 'platform')) as $name => $kinds) {
+    $nid = hosting_api_number($sent, $name);
+    if ($nid) {
+      $object = node_load($nid);
+      hosting_api_node($nid, $object && in_array($object->type, $kinds, TRUE) ? $object->type : 'site');
+      $query->condition('t.rid', $nid);
+    }
   }
   if (isset($sent['type'])) {
     if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/D', $sent['type'])) {
@@ -106,7 +112,10 @@ function hosting_api_list_tasks($request) {
     $query->condition('t.task_status', $states[$state], 'IN');
   }
   $query = hosting_api_task_columns($query);
-  if (array_diff_key($sent, array('type' => 1, 'by' => 1, 'after' => 1, 'rows' => 1))) {
+  if ($order === 'type' || $order === 'status') {
+    list($rows, $next) = hosting_api_page_by_word($query, $sent, $order === 'type' ? 't.task_type' : 't.task_status');
+  }
+  elseif (array_diff_key($sent, array('type' => 1, 'by' => 1, 'after' => 1, 'rows' => 1, 'order' => 1))) {
     list($rows, $next) = hosting_api_page_by_number($query, $sent);
   }
   else {
@@ -577,6 +586,30 @@ function hosting_api_page_by_number($query, $sent) {
   $rows = $query->orderBy('n.nid', 'DESC')->range(0, $limit + 1)->execute()->fetchAll();
   $next = hosting_api_cut($rows, $limit);
   return array($rows, $next ? (string) $next->nid : NULL);
+}
+
+/**
+ * One page of a list in the order of a column many rows share, the newest first
+ * among those that are alike.
+ *
+ * @return array
+ *   The rows, and the bookmark of the next page or NULL.
+ */
+function hosting_api_page_by_word($query, $sent, $column) {
+  $limit = hosting_api_row_limit($sent);
+  if (isset($sent['after'])) {
+    $mark = array();
+    if (!preg_match('/^([1-9][0-9]{0,9})-([A-Za-z0-9_-]{1,64})$/D', $sent['after'], $mark)) {
+      hosting_api_refuse('bad_request', 'The field after takes the value of "next" from the answer before.');
+    }
+    $query->condition(db_or()
+      ->condition($column, $mark[2], '>')
+      ->condition(db_and()->condition($column, $mark[2])->condition('n.nid', $mark[1], '<')));
+  }
+  $rows = $query->orderBy($column)->orderBy('n.nid', 'DESC')->range(0, $limit + 1)->execute()->fetchAll();
+  $next = hosting_api_cut($rows, $limit);
+  $name = substr(strrchr($column, '.'), 1);
+  return array($rows, $next ? $next->nid . '-' . $next->$name : NULL);
 }
 
 /**

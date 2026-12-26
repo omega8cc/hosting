@@ -1,7 +1,8 @@
 <?php
 /**
  * @file
- * Starting, cancelling and repeating tasks of a site through the interface.
+ * Starting, cancelling and repeating tasks of a site or a platform through the
+ * interface.
  *
  * A task with a dialog goes through the panel's own confirm form, submitted as
  * the person, one without through the function its button calls. Who may start
@@ -13,7 +14,8 @@ module_load_include('inc', 'hosting_api', 'hosting_api.site');
 module_load_include('inc', 'hosting_api', 'hosting_api.backup');
 
 /**
- * The types of tasks the interface offers, and the fields of their dialogs.
+ * The types of tasks the interface offers for a site or a platform, and the
+ * fields of their dialogs.
  *
  * A type that is not here is not offered, also when the panel has it: what a
  * dialog asks goes to commands on the server. Each field, keyed by its name:
@@ -27,7 +29,17 @@ module_load_include('inc', 'hosting_api', 'hosting_api.backup');
  * - also: other names under which the form complains about it.
  * - label: what it is called where the form leaves that to the page.
  */
-function hosting_api_task_types() {
+function hosting_api_task_types($kind = 'site') {
+  if ($kind === 'platform') {
+    return array(
+      'verify' => array(),
+      'lock' => array(),
+      'unlock' => array(),
+      'dlock' => array(),
+      'dunlock' => array(),
+      'delete' => array(),
+    );
+  }
   $name = array('parameters][new_uri', 'name', 'also' => array('title', 'new_uri'));
   $server = array('parameters][new_db_server', 'number');
   $move = array(
@@ -109,7 +121,15 @@ function hosting_api_task_types() {
 }
 
 /**
- * GET sites/<nid>/tasks/available: what this person may start on a site now.
+ * The site or platform whose tasks a call is about, as its address says.
+ */
+function hosting_api_task_about($request) {
+  return hosting_api_node($request['args'][0], strpos($request['address'], 'platforms/') === 0 ? 'platform' : 'site');
+}
+
+/**
+ * GET sites/<nid>/tasks/available, and the same for a platform: what this
+ * person may start on it now.
  *
  * With a type in the query that one alone, with the fields and the texts of its
  * dialog: the panel builds a dialog when it is opened, and some look at every
@@ -117,19 +137,19 @@ function hosting_api_task_types() {
  * but not at this moment, and why.
  */
 function hosting_api_task_available($request) {
-  $site = hosting_api_node($request['args'][0], 'site');
-  $about = array('site' => hosting_api_reference($site->nid));
+  $node = hosting_api_task_about($request);
+  $about = array($node->type => hosting_api_reference($node->nid));
   $asked = isset($request['query']['type']) ? $request['query']['type'] : NULL;
-  $known = hosting_available_tasks('site');
-  $types = hosting_api_task_types();
+  $known = hosting_available_tasks($node->type);
+  $types = hosting_api_task_types($node->type);
   if ($asked !== NULL) {
     $types = array_intersect_key($types, array($asked => TRUE));
   }
-  $ended = $asked === NULL ? hosting_api_task_last_ended($site->nid) : array();
+  $ended = $asked === NULL ? hosting_api_task_last_ended($node->nid) : array();
   $tasks = array();
   $closed = array();
   foreach ($types as $type => $fields) {
-    $why = hosting_api_task_closed($site, $type);
+    $why = hosting_api_task_closed($node, $type);
     if ($why === NULL || ($asked !== NULL && $why !== '')) {
       continue;
     }
@@ -148,7 +168,7 @@ function hosting_api_task_available($request) {
       }
     }
     else {
-      $form = $task['asks'] ? hosting_api_task_look($site, $type) : array();
+      $form = $task['asks'] ? hosting_api_task_look($node, $type) : array();
       $controls = hosting_api_task_controls($form);
       $task['fields'] = hosting_api_task_offer($fields, $controls);
       $task['notes'] = hosting_api_task_notes($form, $controls);
@@ -162,24 +182,24 @@ function hosting_api_task_available($request) {
 }
 
 /**
- * Why a task cannot be started on a site at this moment.
+ * Why a task cannot be started on a site or platform at this moment.
  *
  * @return string|null
- *   '' when it can; NULL when it is not for this person, or not for this site
+ *   '' when it can; NULL when it is not for this person, or not for this object
  *   whatever becomes of it: then nothing is said of it.
  */
-function hosting_api_task_closed($site, $type) {
-  if (hosting_api_task_is_open($site, $type)) {
-    $waiting = hosting_task_outstanding($site->nid, $type);
+function hosting_api_task_closed($node, $type) {
+  if (hosting_api_task_is_open($node, $type)) {
+    $waiting = hosting_task_outstanding($node->nid, $type);
     if ($waiting) {
       return hosting_api_task_waits($waiting);
     }
-    if (hosting_api_task_is_on_backups_page($site, $type) && hosting_api_backup_task($site->nid)) {
+    if (hosting_api_task_is_on_backups_page($node, $type) && hosting_api_backup_task($node->nid)) {
       return 'A task for the backups of this site has not ended yet.';
     }
     return '';
   }
-  $deleting = hosting_task_outstanding($site->nid, 'delete');
+  $deleting = hosting_task_outstanding($node->nid, 'delete');
   if ($deleting) {
     // The panel closes everything then. That Delete is in its place, all else
     // is over unless it is cancelled.
@@ -190,12 +210,12 @@ function hosting_api_task_closed($site, $type) {
     HOSTING_SITE_DISABLED => 'The site is disabled.',
     HOSTING_SITE_QUEUED => 'The site is not installed yet.',
   );
-  if (!isset($words[$site->site_status]) || $type === 'disable') {
+  if ($node->type !== 'site' || !isset($words[$node->site_status]) || $type === 'disable') {
     return NULL;
   }
-  $enabled = clone $site;
+  $enabled = clone $node;
   $enabled->site_status = HOSTING_SITE_ENABLED;
-  return hosting_api_task_is_open($enabled, $type) ? $words[$site->site_status] : NULL;
+  return hosting_api_task_is_open($enabled, $type) ? $words[$node->site_status] : NULL;
 }
 
 /**
@@ -228,18 +248,20 @@ function hosting_api_task_last_ended($nid) {
 }
 
 /**
- * POST sites/<nid>/tasks: starts a task. It waits in the queue afterwards.
+ * POST sites/<nid>/tasks, and the same for a platform: starts a task.
+ *
+ * It waits in the queue afterwards.
  */
 function hosting_api_task_queue($request) {
-  $nid = $request['args'][0];
-  $site = hosting_api_node($nid, 'site');
-  $types = hosting_api_task_types();
-  $known = hosting_available_tasks('site');
+  $node = hosting_api_task_about($request);
+  $nid = $node->nid;
+  $types = hosting_api_task_types($node->type);
+  $known = hosting_available_tasks($node->type);
   $type = isset($request['body']['type']) ? $request['body']['type'] : NULL;
   if (!is_string($type) || !isset($types[$type]) || !isset($known[$type]) || !empty($known[$type]['hidden'])) {
-    hosting_api_refuse('invalid', '', array('type' => 'The interface has no such task for a site.'));
+    hosting_api_refuse('invalid', '', array('type' => 'The interface has no such task for a ' . $node->type . '.'));
   }
-  if (!hosting_api_task_is_open($site, $type)) {
+  if (!hosting_api_task_is_open($node, $type)) {
     hosting_api_refuse('not_allowed', 'This task cannot be started now, or not by you.');
   }
   $sent = hosting_api_task_sent(isset($request['body']['arguments']) ? $request['body']['arguments'] : array(), $types[$type]);
@@ -252,21 +274,21 @@ function hosting_api_task_queue($request) {
     }
     hosting_api_task_refuse_waiting($task);
   }
-  if (hosting_api_task_is_on_backups_page($site, $type)) {
-    hosting_api_backup_check_no_task($site);
+  if (hosting_api_task_is_on_backups_page($node, $type)) {
+    hosting_api_backup_check_no_task($node);
   }
 
   if (empty($known[$type]['dialog'])) {
     return hosting_api_task_done($nid, hosting_add_task($nid, $type));
   }
-  return hosting_api_task_done($nid, hosting_api_task_submit($site, $type, $sent, $types[$type]));
+  return hosting_api_task_done($nid, hosting_api_task_submit($node, $type, $sent, $types[$type]));
 }
 
 /**
  * POST tasks/<nid>/cancel: takes a task out of the queue before it runs.
  */
 function hosting_api_task_cancel($request) {
-  $task = hosting_api_task_of_site($request['args'][0]);
+  $task = hosting_api_task_named($request['args'][0]);
   if (!hosting_task_cancel_allowed($task)) {
     hosting_api_refuse('not_allowed');
   }
@@ -274,7 +296,7 @@ function hosting_api_task_cancel($request) {
     return hosting_api_task_done($task->rid, $task, 'cancelled');
   }
   // It has begun meanwhile, or it ended before.
-  $task = hosting_api_task_of_site($task->nid);
+  $task = hosting_api_task_named($task->nid);
   $facts = array('task' => hosting_api_task_facts($task));
   if (hosting_api_task_is_finished($task->task_status)) {
     hosting_api_refuse('changed', 'The task has ended already.', array(), $facts);
@@ -286,9 +308,16 @@ function hosting_api_task_cancel($request) {
  * POST tasks/<nid>/retry: the same task once more, as a new one.
  */
 function hosting_api_task_retry($request) {
-  $task = hosting_api_task_of_site($request['args'][0]);
-  $types = hosting_api_task_types();
-  if (!isset($types[$task->task_type]) && $task->task_type !== 'install') {
+  $task = hosting_api_task_named($request['args'][0]);
+  $object = node_load($task->rid);
+  $types = hosting_api_task_types($object->type);
+  // What is not started here and yet repeated: it asks nothing anew. The three
+  // for backups and copies are for who administers tasks, as the panel says.
+  $more = array(
+    'site' => array('install', 'import', 'export_backup', 'remove_export_backup'),
+    'platform' => array('git-pull', 'git-checkout', 'git-tag', 'git-commit', 'platform_successor', 'drupal_upgrade_all', 'leftover_import'),
+  );
+  if (!isset($types[$task->task_type]) && !in_array($task->task_type, $more[$object->type], TRUE)) {
     hosting_api_refuse('not_allowed', 'This task is not repeated here.');
   }
   if (!empty($task->task_args['upgrade_run']) && empty($task->task_args['queued_alone'])) {
@@ -307,9 +336,8 @@ function hosting_api_task_retry($request) {
   }
   $fields = isset($types[$task->task_type]) ? $types[$task->task_type] : array();
   $target = isset($task->task_args['target_platform']) ? $task->task_args['target_platform'] : NULL;
-  if ($target !== NULL && $fields['target_platform'][1] !== 'upgrade') {
-    $site = node_load($task->rid);
-    $open = $fields['target_platform'][1] === 'platform' ? hosting_site_platform_is_open(node_load($target), $GLOBALS['user']) : hosting_migrate_target_is_offered($site, $target);
+  if ($target !== NULL && isset($fields['target_platform']) && $fields['target_platform'][1] !== 'upgrade') {
+    $open = $fields['target_platform'][1] === 'platform' ? hosting_site_platform_is_open(node_load($target), $GLOBALS['user']) : hosting_migrate_target_is_offered($object, $target);
     if (!$open) {
       hosting_api_refuse('not_allowed', 'The platform this task was for is not open to this site and to you now. Start a new one.');
     }
@@ -320,6 +348,26 @@ function hosting_api_task_retry($request) {
     hosting_api_task_refuse_waiting(node_load($waiting));
   }
   return hosting_api_task_done($task->rid, hosting_task_retry_queue($task));
+}
+
+/**
+ * POST tasks/<nid>/update-status: takes the status of a task that hangs from
+ * what it wrote, and frees the queue it holds.
+ *
+ * As the button on the page of a running task: whether it does hang is for the
+ * person to know.
+ */
+function hosting_api_task_update_status($request) {
+  $task = hosting_api_task_named($request['args'][0]);
+  if (!hosting_task_update_status_access($task)) {
+    hosting_api_refuse('not_allowed');
+  }
+  if ($task->task_status != HOSTING_TASK_PROCESSING) {
+    hosting_api_refuse('changed', 'The task does not run any more, or not yet.', array(), array('task' => hosting_api_task_facts($task)));
+  }
+  $state = array('values' => array('task' => $task->vid, 'op' => t('Update status')), 'programmed_bypass_access_check' => FALSE);
+  drupal_form_submit('hosting_task_update_status_form', $state, $task->vid);
+  return hosting_api_task_done($task->rid, $task, 'updated');
 }
 
 /**
@@ -407,22 +455,27 @@ function hosting_api_task_login_kept($site) {
 }
 
 /**
- * Whether this person may start a task of this type on the site as it is.
+ * Whether this person may start a task of this type on the site or platform as
+ * it is.
  *
  * What the panel asks for the button. Whether one waits already is another
  * question.
  */
-function hosting_api_task_is_open($site, $type) {
-  $known = hosting_available_tasks('site');
+function hosting_api_task_is_open($node, $type) {
+  $known = hosting_available_tasks($node->type);
   if (!isset($known[$type]) || !empty($known[$type]['hidden'])) {
     return FALSE;
   }
-  if (hosting_api_task_is_on_backups_page($site, $type)) {
-    return module_exists('hosting_site_backup_manager') && user_access('create ' . $type . ' task') && node_access('view', $site)
-      && !(function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($site, $type))
-      && !hosting_task_outstanding($site->nid, 'delete');
+  if ($node->type === 'platform' && $type !== 'verify' && hosting_api_is_panel_platform($node)) {
+    // The code this panel runs on takes a Verify and nothing else, of nobody.
+    return FALSE;
   }
-  return hosting_task_type_access($site, $type);
+  if (hosting_api_task_is_on_backups_page($node, $type)) {
+    return module_exists('hosting_site_backup_manager') && user_access('create ' . $type . ' task') && node_access('view', $node)
+      && !(function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($node, $type))
+      && !hosting_task_outstanding($node->nid, 'delete');
+  }
+  return hosting_task_type_access($node, $type);
 }
 
 /**
@@ -431,19 +484,19 @@ function hosting_api_task_is_open($site, $type) {
  * The site's own page offers it for an enabled site. That page switches it off
  * while any task for the site's backups waits or runs.
  */
-function hosting_api_task_is_on_backups_page($site, $type) {
-  return $site->site_status == HOSTING_SITE_DISABLED && in_array($type, array('restore', 'backup-delete'));
+function hosting_api_task_is_on_backups_page($node, $type) {
+  return $node->type === 'site' && $node->site_status == HOSTING_SITE_DISABLED && in_array($type, array('restore', 'backup-delete'));
 }
 
 /**
- * A task of a site, as it is now, that this person may see.
+ * A task of a site or a platform, as it is now, that this person may see.
  */
-function hosting_api_task_of_site($nid) {
+function hosting_api_task_named($nid) {
   entity_get_controller('node')->resetCache(array($nid));
   $task = hosting_api_node($nid, 'task');
   $object = node_load($task->rid);
-  if (!$object || $object->type !== 'site') {
-    hosting_api_refuse('not_allowed', 'Only the tasks of sites are changed here.');
+  if (!$object || !in_array($object->type, array('site', 'platform'), TRUE)) {
+    hosting_api_refuse('not_allowed', 'Only the tasks of sites and platforms are changed here.');
   }
   return $task;
 }
@@ -553,13 +606,13 @@ function hosting_api_task_values($sent, $fields) {
  * @return object|false
  *   The task in the queue, or FALSE when the panel queued none.
  */
-function hosting_api_task_submit($site, $type, $sent, $fields) {
-  $known = hosting_available_tasks('site');
+function hosting_api_task_submit($node, $type, $sent, $fields) {
+  $known = hosting_available_tasks($node->type);
   $state = array(
     'values' => hosting_api_task_values($sent, $fields) + array('op' => $known[$type]['title']),
     'programmed_bypass_access_check' => FALSE,
   );
-  drupal_form_submit('hosting_task_confirm_form', $state, clone $site, $type);
+  drupal_form_submit('hosting_task_confirm_form', $state, clone $node, $type);
 
   // Drupal drops a value for a control that is not there or not open, without
   // a word. Judged by the very form that was submitted: whatever it did is
@@ -646,9 +699,9 @@ function hosting_api_task_refuse($errors, $fields) {
 /**
  * Builds a task's dialog for this person. Nothing is sent.
  */
-function hosting_api_task_look($site, $type) {
+function hosting_api_task_look($node, $type) {
   $state = array('programmed' => TRUE, 'programmed_bypass_access_check' => FALSE, 'values' => array(), 'input' => array()) + form_state_defaults();
-  $state['build_info']['args'] = array(clone $site, $type);
+  $state['build_info']['args'] = array(clone $node, $type);
   $form = drupal_retrieve_form('hosting_task_confirm_form', $state);
   drupal_prepare_form('hosting_task_confirm_form', $form, $state);
   $form = form_builder('hosting_task_confirm_form', $form, $state);

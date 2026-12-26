@@ -94,6 +94,7 @@ function hosting_api_parts() {
   return array(
     'overview',
     'find',
+    'any_task',
     'clients',
     'people',
     'second_step',
@@ -148,11 +149,14 @@ function hosting_api_routes() {
     'GET sites/%/options/migrate' => array('file' => 'task', 'callback' => 'hosting_api_task_targets'),
     'POST sites/%/login-link' => array('file' => 'task', 'callback' => 'hosting_api_task_login_link', 'write' => 'site'),
     'GET options/site' => array('file' => 'site', 'callback' => 'hosting_api_site_options', 'query' => array('profile', 'platform')),
-    'GET tasks' => array('file' => 'list', 'callback' => 'hosting_api_list_tasks', 'query' => array('state', 'type', 'since', 'by', 'site', 'after', 'rows')),
+    'GET tasks' => array('file' => 'list', 'callback' => 'hosting_api_list_tasks', 'query' => array('state', 'type', 'since', 'by', 'site', 'object', 'order', 'after', 'rows')),
     'GET tasks/%' => array('file' => 'read', 'callback' => 'hosting_api_read_task'),
     'GET tasks/%/log' => array('file' => 'read', 'callback' => 'hosting_api_read_task_log', 'query' => array('after')),
     'POST tasks/%/cancel' => array('file' => 'task', 'callback' => 'hosting_api_task_cancel', 'write' => 'task'),
     'POST tasks/%/retry' => array('file' => 'task', 'callback' => 'hosting_api_task_retry', 'write' => 'task'),
+    'POST tasks/%/update-status' => array('file' => 'task', 'callback' => 'hosting_api_task_update_status', 'write' => 'task'),
+    'GET platforms/%/tasks/available' => array('file' => 'task', 'callback' => 'hosting_api_task_available', 'query' => array('type')),
+    'POST platforms/%/tasks' => array('file' => 'task', 'callback' => 'hosting_api_task_queue', 'body' => array('type', 'arguments'), 'write' => 'platform'),
     'POST account/password' => array('file' => 'account', 'callback' => 'hosting_api_account_password', 'body' => array('current', 'password'), 'write' => 'account', 'asks password' => TRUE),
     'POST account/email' => array('file' => 'account', 'callback' => 'hosting_api_account_email', 'body' => array('current', 'mail'), 'write' => 'account', 'asks password' => TRUE),
     // Clients, and the platforms they may use.
