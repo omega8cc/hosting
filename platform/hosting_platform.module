@@ -97,7 +97,7 @@ function hosting_platform_edit_form_on_site_page($site) {
 function hosting_platform_edit_form_on_site_page_access($op, $site) {
   if ($site->type == 'site' && !empty($site->platform)) {
     $platform = node_load($site->platform);
-    return node_access($op, $platform);
+    return !hosting_host_keeps($platform, $op) && node_access($op, $platform);
   }
 }
 

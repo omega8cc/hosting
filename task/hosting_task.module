@@ -541,7 +541,7 @@ function _hosting_task_create_permission($task_type, $ref_type) {
  * @see hosting_task_menu()
  */
 function hosting_task_menu_access($node, $task) {
-  if (user_access("create " . $task . " task")) {
+  if (user_access("create " . $task . " task") && !hosting_host_keeps_task($node, $task)) {
     // A static copy and its platform take only the tasks their backend has.
     if (function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($node, $task)) {
       return FALSE;
@@ -645,7 +645,7 @@ function hosting_task_menu_access($node, $task) {
  * @return bool
  */
 function hosting_task_type_access($node, $task) {
-  if (!is_object($node)) {
+  if (!is_object($node) || hosting_host_keeps_task($node, $task)) {
     return FALSE;
   }
   $tasks = hosting_available_tasks($node->type);
@@ -881,6 +881,10 @@ function hosting_task_retry_access($node) {
   if (!is_object($node) || $node->type != 'task' || !user_access('retry failed tasks')) {
     return FALSE;
   }
+  $ref = node_load($node->rid);
+  if (hosting_host_keeps_task($ref, $node->task_type)) {
+    return FALSE;
+  }
   if (user_access('administer tasks')) {
     return TRUE;
   }
@@ -889,7 +893,6 @@ function hosting_task_retry_access($node) {
   // sites. A finished Install is never re-run this way: on a live site an
   // install that fails for any reason but "already installed" rolls the site
   // back to disabled.
-  $ref = node_load($node->rid);
   if (!is_object($ref)) {
     return FALSE;
   }
@@ -1165,6 +1168,14 @@ function hosting_add_task($nid, $type, $args = NULL, $status = HOSTING_TASK_QUEU
   // trace: refuse it, so the caller knows to queue it again.
   if (function_exists('hosting_panel_is_moving') && hosting_panel_is_moving()) {
     drupal_set_message(t('The control panel is moving to its new version: the @type task was not queued. Queue it again in a few minutes.', array('@type' => $type)), 'error');
+    return FALSE;
+  }
+
+  // The actions of the lists queue what is ticked and ask nobody's access. The
+  // web without a person (cron) is the panel's own.
+  $kept = !empty($user->uid) ? node_load($nid) : FALSE;
+  if ($kept && hosting_host_keeps_task($kept, $type)) {
+    drupal_set_message(hosting_host_keeps_message($kept), 'error');
     return FALSE;
   }
 
