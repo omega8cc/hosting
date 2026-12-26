@@ -143,29 +143,46 @@ function hosting_api_person_several($request) {
   $done = 0;
   $left_out = array();
   foreach (array_unique($uids) as $uid) {
+    // A change that person makes at this moment would write the old state back.
+    // The lock is let go at the end of the request, after everything is saved.
+    $free = $uid > 0 && hosting_api_try_lock('hosting_api:account:' . $uid);
     $account = $uid > 0 ? user_load($uid, TRUE) : FALSE;
-    $why = '';
-    if (!$account) {
-      $why = 'There is no such person.';
-    }
-    elseif ((bool) $account->status === $active) {
-      $why = $active ? 'This login is active already.' : 'This login is blocked already.';
-    }
-    else {
-      $why = hosting_api_person_edit_refusal($account);
-      $controls = $why === '' ? hosting_api_form_look('user_profile_form', array(clone $account)) : array();
-      if ($why === '' && !isset($controls['status'])) {
-        $why = 'This login is protected from that.';
-      }
+    $why = hosting_api_person_several_refusal($account, $active);
+    if ($why === '' && !$free) {
+      $why = 'Something else is being changed about this login at the moment.';
     }
     if ($why !== '') {
       $left_out[] = array('person' => array('uid' => $uid, 'name' => $account ? hosting_api_text($account->name) : NULL), 'why' => $why);
       continue;
     }
-    hosting_api_person_change($account, array('active' => $active));
+    // What the panel's list does: its form knows only the people of its page.
+    call_user_func($active ? 'user_user_operations_unblock' : 'user_user_operations_block', array($uid));
+    if (!$active) {
+      hosting_api_person_end_sessions($uid);
+    }
     $done++;
   }
   return array('object' => 0, 'task' => 0, 'data' => array('done' => $done, 'left_out' => $left_out));
+}
+
+/**
+ * Why the panel's list would leave an account out, or '' when it would not.
+ */
+function hosting_api_person_several_refusal($account, $active) {
+  if (!$account) {
+    return 'There is no such person.';
+  }
+  if ($account->uid == $GLOBALS['user']->uid) {
+    return 'This is your own login.';
+  }
+  if ($account->uid == 1) {
+    return 'This login is the host\'s own.';
+  }
+  if ((bool) $account->status === $active) {
+    return $active ? 'This login is active already.' : 'This login is blocked already.';
+  }
+  $controls = hosting_api_form_look('user_profile_form', array(clone $account));
+  return isset($controls['status']) ? '' : 'This login is protected from that.';
 }
 
 /**
@@ -461,7 +478,7 @@ function hosting_api_person_ways($account) {
     'block' => array(
       'method' => 'user_cancel_block',
       'label' => 'Block the login and keep everything',
-      'text' => 'Nobody can sign in with it any more. Everything it made stays as it is, and it can be unblocked again.',
+      'text' => 'Nobody can sign in with it any more. Everything it made stays as it is. It is taken off its clients: unblocked later, it sees nothing until it is added to one again.',
     ),
     'delete' => array(
       'method' => 'user_cancel_reassign',

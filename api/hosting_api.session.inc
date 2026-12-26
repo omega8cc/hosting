@@ -100,7 +100,7 @@ function hosting_api_session_end($request) {
  * What a person is told about their own account and sign-in.
  */
 function hosting_api_session_facts($account, $sign_in) {
-  module_load_include('inc', 'hosting_api', 'hosting_api.read');
+  module_load_include('inc', 'hosting_api', 'hosting_api.client');
   $clients = array();
   foreach (array_keys(hosting_get_client_from_user($account->uid)) as $nid) {
     $client = hosting_api_reference($nid);
@@ -122,8 +122,8 @@ function hosting_api_session_facts($account, $sign_in) {
       'list_sites' => user_access('view site'),
       'list_tasks' => user_access('access task logs'),
       'list_clients' => user_access('view client'),
-      'make_client' => node_access('create', 'client'),
-      'list_people' => user_access('administer users'),
+      'make_client' => hosting_api_page_is_open('node/add/client'),
+      'list_people' => hosting_api_page_is_open('admin/people'),
       'change_name' => user_access('change own username') || user_access('administer users'),
     ),
     'signed_in' => (int) $sign_in->created,

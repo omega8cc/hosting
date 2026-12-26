@@ -162,14 +162,21 @@ function hosting_api_client_edit($request) {
   $sent = hosting_api_form_sent($body, $fields);
   hosting_api_client_check_people($client, $sent);
   $before = $client->uname;
+  $people = array_keys(hosting_client_users($client));
   hosting_api_client_submit($client, hosting_api_form_values($sent, $fields), $sent, $fields);
   $warnings = hosting_api_form_warnings();
   $client = hosting_api_client_again($client->nid);
+  $added = isset($sent['add_person']) && trim($sent['add_person']) !== '' ? user_load_by_name(trim($sent['add_person'])) : FALSE;
+  $wanted = array_merge(array_diff($people, isset($sent['remove_people']) ? $sent['remove_people'] : array()), $added ? array($added->uid) : array());
+  $now = array_keys(hosting_client_users($client));
+  if (array_diff($wanted, $now) || array_diff($now, $wanted)) {
+    throw new Exception('The client form left other people in the client than was asked for.');
+  }
   if ($client->uname !== $before) {
     $warnings[] = hosting_api_client_moves($before, $client->uname);
     $warnings = array_merge($warnings, hosting_api_client_shares_login($client));
   }
-  if (isset($sent['add_person']) && trim($sent['add_person']) !== '' && $client->nid == HOSTING_ADMIN_CLIENT) {
+  if ($added && $client->nid == HOSTING_ADMIN_CLIENT) {
     $warnings[] = 'Who belongs to this client sees the sites, tasks and platforms of every client in this control panel.';
   }
   return array(
@@ -280,7 +287,7 @@ function hosting_api_client_platform_edit($request) {
  * Whether the form for a new client opens for this person.
  */
 function hosting_api_client_check_may_create() {
-  if (!node_access('create', 'client')) {
+  if (!hosting_api_page_is_open('node/add/client')) {
     hosting_api_refuse('not_allowed');
   }
 }
@@ -453,6 +460,10 @@ function hosting_api_client_deletable($client) {
  * Refuses people the form would pass over, or who are not this person's.
  */
 function hosting_api_client_check_people($client, $sent) {
+  if (!user_access('edit client users')) {
+    // The form refuses both fields, and nothing is told about anybody.
+    return;
+  }
   $people = hosting_client_users($client);
   $own = 'This login is the host\'s own: the clients it belongs to are not changed here.';
   $wrong = array();
@@ -569,13 +580,28 @@ function hosting_api_is_hosts_own($uid) {
  * Whether a page of the panel opens for this person.
  *
  * Asked of the menu, as the page itself is, so that what a module closes there
- * is closed here.
+ * is closed here. On a hosted panel BOA closes some pages to everybody before
+ * Drupal is asked, by their address, which is another one here: those to change
+ * or delete the first records, the client "admin" among them.
  */
 function hosting_api_page_is_open($path) {
+  $parts = explode('/', $path) + array('', '', '');
+  if ($parts[0] === 'node' && in_array($parts[1], array('1', '2', '4', '5', '7', '8', '10'), TRUE) && in_array($parts[2], array('edit', 'delete'), TRUE) && hosting_api_panel_is_hosted()) {
+    return FALSE;
+  }
   $page = menu_get_item($path);
   // Some of them say why not, to a person on a page.
   drupal_get_messages();
   return $page && $page['access'];
+}
+
+/**
+ * Whether BOA hosts this panel for a customer, by the setting it makes or, where
+ * it makes none yet, by the name it goes by.
+ */
+function hosting_api_panel_is_hosted() {
+  $host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '';
+  return variable_get('hosting_panel_hosted', FALSE) || preg_match('/\.(?:host8|boa|aegir|o8)\.(?:biz|io|cc)\.?(?::[0-9]+)?$/i', $host);
 }
 
 /**
@@ -788,7 +814,8 @@ function hosting_api_form_values($sent, $fields) {
         break;
 
       case 'ticks':
-        $value = $value ? array_fill_keys($value, '1') : array();
+        // Drupal takes the values for the boxes that are ticked, not the keys.
+        $value = drupal_map_assoc(array_map('strval', $value));
         break;
 
       case 'secret':

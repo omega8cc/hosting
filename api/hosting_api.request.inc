@@ -111,7 +111,8 @@ function hosting_api_parts() {
  * - write: the type of node its path names, 'person' where it names an account,
  *   or 'account' where it names none. Such a call needs a request key and goes
  *   through hosting_api_write(), one at a time for each such thing.
- * - lock: a word all calls share that come one at a time whoever makes them.
+ * - lock: a word all calls share that come one at a time whoever makes them, and
+ *   the function that refuses who may not make one, asked before they wait.
  * - asks password: TRUE where the current password is among what is sent.
  */
 function hosting_api_routes() {
@@ -147,7 +148,7 @@ function hosting_api_routes() {
     'POST account/email' => array('file' => 'account', 'callback' => 'hosting_api_account_email', 'body' => array('current', 'mail'), 'write' => 'account', 'asks password' => TRUE),
     // Clients, and the platforms they may use.
     'GET clients' => array('file' => 'client', 'callback' => 'hosting_api_client_list', 'query' => array('name', 'after', 'rows')),
-    'POST clients' => array('file' => 'client', 'callback' => 'hosting_api_client_create', 'body' => array('name', 'internal_name', 'mail'), 'write' => 'account', 'lock' => 'clients'),
+    'POST clients' => array('file' => 'client', 'callback' => 'hosting_api_client_create', 'body' => array('name', 'internal_name', 'mail'), 'write' => 'account', 'lock' => array('clients', 'hosting_api_client_check_may_create')),
     'GET clients/%' => array('file' => 'client', 'callback' => 'hosting_api_client_read'),
     'POST clients/%' => array('file' => 'client', 'callback' => 'hosting_api_client_edit', 'body' => array('revision', 'name', 'internal_name', 'add_person', 'remove_people'), 'write' => 'client'),
     'POST clients/%/delete' => array('file' => 'client', 'callback' => 'hosting_api_client_delete', 'body' => array('confirm'), 'write' => 'client'),
@@ -156,10 +157,10 @@ function hosting_api_routes() {
     'POST platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_edit', 'body' => array('revision', 'add', 'remove'), 'write' => 'platform'),
     // People: the accounts of the panel. None of them takes a role.
     'GET people' => array('file' => 'people', 'callback' => 'hosting_api_person_list', 'query' => array('name', 'status', 'role', 'after', 'rows')),
-    'POST people' => array('file' => 'people', 'callback' => 'hosting_api_person_create', 'body' => array('name', 'mail', 'password', 'active', 'notify'), 'write' => 'account', 'lock' => 'people'),
+    'POST people' => array('file' => 'people', 'callback' => 'hosting_api_person_create', 'body' => array('name', 'mail', 'password', 'active', 'notify'), 'write' => 'account', 'lock' => array('people', 'hosting_api_person_check_may_create')),
     'GET people/%' => array('file' => 'people', 'callback' => 'hosting_api_person_read'),
     'POST people/%' => array('file' => 'people', 'callback' => 'hosting_api_person_edit', 'body' => array('revision', 'name', 'mail', 'password', 'active'), 'write' => 'person'),
-    'POST people/tasks' => array('file' => 'people', 'callback' => 'hosting_api_person_several', 'body' => array('type', 'people'), 'write' => 'account', 'lock' => 'people'),
+    'POST people/tasks' => array('file' => 'people', 'callback' => 'hosting_api_person_several', 'body' => array('type', 'people'), 'write' => 'account', 'lock' => array('people', 'hosting_api_person_check_may_list')),
     'POST people/%/cancel' => array('file' => 'people', 'callback' => 'hosting_api_person_cancel', 'body' => array('way', 'confirm'), 'write' => 'person'),
     'GET options/person' => array('file' => 'people', 'callback' => 'hosting_api_person_options'),
     'POST account/name' => array('file' => 'people', 'callback' => 'hosting_api_person_own_name', 'body' => array('name'), 'write' => 'account'),
@@ -525,7 +526,7 @@ function hosting_api_act_as($uid) {
   }
   drupal_save_session(FALSE);
   $GLOBALS['user'] = $account;
-  foreach (array('user_access', 'user_role_permissions', 'node_access', 'node_access_grants', 'node_access_view_all_nodes', 'hosting_client_node_grants') as $kept) {
+  foreach (array('user_access', 'user_role_permissions', 'node_access', 'node_access_grants', 'node_access_view_all_nodes', 'hosting_client_node_grants', 'menu_get_item') as $kept) {
     drupal_static_reset($kept);
   }
   return $account;
