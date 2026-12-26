@@ -911,6 +911,8 @@ function hosting_api_form_values($sent, $fields) {
  *   The form's state after its submit.
  */
 function hosting_api_form_submit($form_id, $args, $values, $op, $sent, $fields, $is_taken = NULL) {
+  module_load_include('inc', 'node', 'node.pages');
+  module_load_include('inc', 'user', 'user.pages');
   $state = array(
     'values' => $values + array('op' => $op),
     'programmed_bypass_access_check' => FALSE,
