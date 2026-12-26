@@ -96,6 +96,26 @@ function hosting_api_backup_read($request) {
 }
 
 /**
+ * GET sites/<nid>/backups/<bid>/place: where the web server finds the file.
+ *
+ * For the program alone, which lets the web server send it: the account's
+ * folder for exports holds one of a random name, and nobody else is told it.
+ */
+function hosting_api_backup_place($request) {
+  list(, $backup) = hosting_api_backup_named($request);
+  $path = hosting_api_backup_file($backup);
+  if (!$path) {
+    hosting_api_refuse('not_found', 'This backup is not ready for download. Export it first.');
+  }
+  $folder = hosting_api_account_folder() . '/backup-exports/';
+  $place = strpos($path, $folder) === 0 ? substr($path, strlen($folder)) : '';
+  if (!preg_match('#^[A-Za-z0-9_-]+/[^/]+$#D', $place)) {
+    hosting_api_refuse('not_found', 'The web server cannot send this file. Read it through the interface.');
+  }
+  return array('place' => $place);
+}
+
+/**
  * Whether this person may take a site's backups out of the panel.
  */
 function hosting_api_backup_may_read($site) {

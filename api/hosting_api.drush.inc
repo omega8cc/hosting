@@ -46,10 +46,7 @@ function drush_hosting_api_state($reference = '') {
     return;
   }
   $roles = array_values(user_roles(TRUE, 'use the panel interface'));
-  $live = db_query('SELECT COUNT(*) AS sign_ins, COUNT(DISTINCT uid) AS people FROM {hosting_api_token} WHERE created > :born AND used > :used', array(
-    ':born' => REQUEST_TIME - HOSTING_API_TOTAL,
-    ':used' => REQUEST_TIME - HOSTING_API_IDLE,
-  ))->fetchObject();
+  $live = db_query('SELECT COUNT(*) AS sign_ins, COUNT(DISTINCT uid) AS people FROM {hosting_api_token} WHERE created > :born', array(':born' => REQUEST_TIME - HOSTING_API_TOTAL))->fetchObject();
   $why = hosting_panel_write_refusal();
   drush_print('module: on');
   drush_print('version: ' . HOSTING_API_VERSION);

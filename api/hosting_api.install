@@ -44,7 +44,7 @@ function hosting_api_schema() {
         'default' => 0,
       ),
       'used' => array(
-        'description' => 'The last call, to the minute.',
+        'description' => 'When the person signed in, too: no call changes it any more.',
         'type' => 'int',
         'not null' => TRUE,
         'default' => 0,

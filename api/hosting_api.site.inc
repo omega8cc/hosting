@@ -73,6 +73,12 @@ function hosting_api_site_options($request) {
     }
     $fields[$name] = $offer;
   }
+  if (isset($fields['profile'])) {
+    $fields['profile']['choices'] = hosting_api_site_tell_profiles($fields['profile']['choices']);
+  }
+  if (isset($fields['platform'])) {
+    $fields['platform']['choices'] = hosting_api_site_tell_platforms($fields['platform']['choices']);
+  }
   if (isset($fields['client'])) {
     $fields['client'] = hosting_api_site_clients();
   }
@@ -305,6 +311,14 @@ function hosting_api_site_choose(&$sent) {
   $node->profile = isset($sent['profile']) ? $sent['profile'] : hosting_get_default_profile();
   if (isset($sent['platform'])) {
     $node->platform = $sent['platform'];
+    if (!isset($sent['profile'])) {
+      // One this platform has: nobody who names the platform alone means one
+      // it lacks. Of a platform that is closed to this person none is known.
+      $there = hosting_site_available_options((object) array('type' => 'site'), $sent['platform']);
+      if ($there['profile'] && !in_array($node->profile, $there['profile'])) {
+        $node->profile = $there['profile'][0];
+      }
+    }
   }
   $offered = hosting_site_available_options($node);
   if (!isset($sent['profile']) && $offered['profile'] && !in_array($node->profile, $offered['profile'])) {
@@ -358,6 +372,74 @@ function hosting_api_site_platforms($profile, $platforms) {
     }
   }
   return $platforms;
+}
+
+/**
+ * Says of each profile offered which system it is of.
+ *
+ * NULL for one of several systems: which it is hangs on the platform then.
+ */
+function hosting_api_site_tell_profiles($choices) {
+  $kinds = array();
+  foreach ($choices as $choice) {
+    $kinds[$choice['value']] = array();
+  }
+  if ($kinds) {
+    $rows = db_query('SELECT DISTINCT i.package_id, i.rid FROM {hosting_package_instance} i INNER JOIN {hosting_platform} p ON p.nid = i.rid INNER JOIN {node} n ON n.vid = p.vid WHERE i.package_id IN (:profiles) AND p.status = :status', array(
+      ':profiles' => array_keys($kinds),
+      ':status' => HOSTING_PLATFORM_ENABLED,
+    ))->fetchAll();
+    $platforms = array();
+    foreach ($rows as $row) {
+      $platforms[$row->rid] = $row->rid;
+    }
+    $open = array_flip(hosting_site_open_platforms($platforms, user_load($GLOBALS['user']->uid)));
+    foreach ($rows as $row) {
+      if (isset($open[$row->rid])) {
+        $kinds[$row->package_id][hosting_api_kind($row->rid)] = TRUE;
+      }
+    }
+  }
+  foreach ($choices as $i => $choice) {
+    $found = $kinds[$choice['value']];
+    $choices[$i]['kind'] = count($found) === 1 ? key($found) : NULL;
+  }
+  return $choices;
+}
+
+/**
+ * Says of each platform offered its system, who built it and how many sites of
+ * those this person may see are on it.
+ */
+function hosting_api_site_tell_platforms($choices) {
+  module_load_include('inc', 'hosting_api', 'hosting_api.list');
+  $nids = array();
+  foreach ($choices as $choice) {
+    $nids[] = $choice['value'];
+  }
+  if (!$nids) {
+    return $choices;
+  }
+  $paths = db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid WHERE p.nid IN (:nids)', array(':nids' => $nids))->fetchAllKeyed();
+  $query = hosting_api_sites_query()->condition('s.platform', $nids, 'IN')->fields('s', array('platform'))->groupBy('s.platform');
+  $query->addExpression('COUNT(n.nid)', 'sites');
+  $sites = user_access('view site') ? $query->execute()->fetchAllKeyed() : NULL;
+  foreach ($choices as $i => $choice) {
+    $nid = $choice['value'];
+    $choices[$i] += array(
+      'kind' => hosting_api_kind($nid),
+      'place' => hosting_api_place(isset($paths[$nid]) ? $paths[$nid] : ''),
+      'sites' => $sites === NULL ? NULL : (isset($sites[$nid]) ? (int) $sites[$nid] : 0),
+    );
+  }
+  return $choices;
+}
+
+/**
+ * Whose code a platform is: "own" of the account, or built by the host.
+ */
+function hosting_api_place($path) {
+  return strpos($path, hosting_api_account_folder() . '/static/') === 0 ? 'own' : 'host';
 }
 
 /**

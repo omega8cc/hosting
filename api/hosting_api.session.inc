@@ -135,6 +135,7 @@ function hosting_api_session_facts($account, $sign_in) {
     // Which of the panel's lists are open to this person.
     'may' => array(
       'list_sites' => user_access('view site'),
+      'make_site' => hosting_menu_access('site', 'site'),
       'list_tasks' => user_access('access task logs'),
       'list_clients' => user_access('view client'),
       'make_client' => hosting_api_page_is_open('node/add/client'),
@@ -155,7 +156,8 @@ function hosting_api_session_times($account, $sign_in) {
       'mail' => $account->mail,
     ),
     'signed_in' => (int) $sign_in->created,
-    'ends_without_a_call' => (int) $sign_in->used + HOSTING_API_IDLE,
+    // The same: a sign-in lasts as long as one in the panel, used or not.
+    'ends_without_a_call' => (int) $sign_in->created + HOSTING_API_TOTAL,
     'ends_at_the_latest' => (int) $sign_in->created + HOSTING_API_TOTAL,
   );
 }

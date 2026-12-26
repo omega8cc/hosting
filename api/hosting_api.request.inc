@@ -92,6 +92,8 @@ function hosting_api_codes() {
  */
 function hosting_api_parts() {
   return array(
+    'overview',
+    'find',
     'clients',
     'people',
     'second_step',
@@ -130,7 +132,9 @@ function hosting_api_routes() {
     'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address', 'code'), 'open' => TRUE),
     'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE, 'second step' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
-    'GET sites' => array('file' => 'read', 'callback' => 'hosting_api_read_sites', 'query' => array('after')),
+    'GET overview' => array('file' => 'list', 'callback' => 'hosting_api_overview'),
+    'GET find' => array('file' => 'list', 'callback' => 'hosting_api_find', 'query' => array('name')),
+    'GET sites' => array('file' => 'list', 'callback' => 'hosting_api_list_sites', 'query' => array('name', 'state', 'kind', 'client', 'platform', 'order', 'after', 'rows')),
     'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'account'),
     'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site'),
     'POST sites/%' => array('file' => 'site', 'callback' => 'hosting_api_site_edit', 'body' => array_merge(array('revision'), $site), 'write' => 'site'),
@@ -138,12 +142,13 @@ function hosting_api_routes() {
     'POST sites/%/backups/%/export' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export', 'write' => 'site'),
     'POST sites/%/backups/%/export/remove' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export_remove', 'write' => 'site'),
     'GET sites/%/backups/%/file' => array('file' => 'backup', 'callback' => 'hosting_api_backup_read', 'query' => array('from')),
+    'GET sites/%/backups/%/place' => array('file' => 'backup', 'callback' => 'hosting_api_backup_place'),
     'GET sites/%/tasks/available' => array('file' => 'task', 'callback' => 'hosting_api_task_available', 'query' => array('type')),
     'POST sites/%/tasks' => array('file' => 'task', 'callback' => 'hosting_api_task_queue', 'body' => array('type', 'arguments'), 'write' => 'site'),
     'GET sites/%/options/migrate' => array('file' => 'task', 'callback' => 'hosting_api_task_targets'),
     'POST sites/%/login-link' => array('file' => 'task', 'callback' => 'hosting_api_task_login_link', 'write' => 'site'),
     'GET options/site' => array('file' => 'site', 'callback' => 'hosting_api_site_options', 'query' => array('profile', 'platform')),
-    'GET tasks' => array('file' => 'read', 'callback' => 'hosting_api_read_tasks', 'query' => array('after', 'site')),
+    'GET tasks' => array('file' => 'list', 'callback' => 'hosting_api_list_tasks', 'query' => array('state', 'type', 'since', 'by', 'site', 'after', 'rows')),
     'GET tasks/%' => array('file' => 'read', 'callback' => 'hosting_api_read_task'),
     'GET tasks/%/log' => array('file' => 'read', 'callback' => 'hosting_api_read_task_log', 'query' => array('after')),
     'POST tasks/%/cancel' => array('file' => 'task', 'callback' => 'hosting_api_task_cancel', 'write' => 'task'),
@@ -493,7 +498,7 @@ function hosting_api_resume_sign_in($token, $set_up = FALSE) {
     hosting_api_refuse('signed_out');
   }
   $account = FALSE;
-  if ($row->created > REQUEST_TIME - HOSTING_API_TOTAL && $row->used > REQUEST_TIME - HOSTING_API_IDLE) {
+  if ($row->created > REQUEST_TIME - HOSTING_API_TOTAL) {
     $account = hosting_api_act_as($row->uid);
   }
   // Another password, set in the panel or by Drush, is another stored hash.
@@ -509,15 +514,6 @@ function hosting_api_resume_sign_in($token, $set_up = FALSE) {
   // before the server wanted it.
   if (!$set_up && hosting_api_lacks_second_step($account)) {
     hosting_api_refuse('second_step_first');
-  }
-  if ($row->used <= REQUEST_TIME - 60) {
-    try {
-      db_update('hosting_api_token')->fields(array('used' => REQUEST_TIME))->condition('tid', $row->tid)->execute();
-      $row->used = REQUEST_TIME;
-    }
-    catch (PDOException $e) {
-      // A database that takes no writes: the sign-in ends a little earlier.
-    }
   }
   return $row;
 }

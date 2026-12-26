@@ -111,17 +111,26 @@ function hosting_api_task_types() {
 /**
  * GET sites/<nid>/tasks/available: what this person may start on a site now.
  *
- * With a type in the query that one alone, with the fields of its dialog: the
- * panel builds a dialog when it is opened, and some look at every platform.
+ * With a type in the query that one alone, with the fields and the texts of its
+ * dialog: the panel builds a dialog when it is opened, and some look at every
+ * platform. Without one, beside what is open, what this person could start here
+ * but not at this moment, and why.
  */
 function hosting_api_task_available($request) {
   $site = hosting_api_node($request['args'][0], 'site');
+  $about = array('site' => hosting_api_reference($site->nid));
   $asked = isset($request['query']['type']) ? $request['query']['type'] : NULL;
   $known = hosting_available_tasks('site');
+  $types = hosting_api_task_types();
+  if ($asked !== NULL) {
+    $types = array_intersect_key($types, array($asked => TRUE));
+  }
+  $ended = $asked === NULL ? hosting_api_task_last_ended($site->nid) : array();
   $tasks = array();
-  foreach (hosting_api_task_types() as $type => $fields) {
-    if (($asked !== NULL && $asked !== $type) || !hosting_api_task_is_open($site, $type) || hosting_task_outstanding($site->nid, $type)
-      || (hosting_api_task_is_on_backups_page($site, $type) && hosting_api_backup_task($site->nid))) {
+  $closed = array();
+  foreach ($types as $type => $fields) {
+    $why = hosting_api_task_closed($site, $type);
+    if ($why === NULL || ($asked !== NULL && $why !== '')) {
       continue;
     }
     $task = array(
@@ -131,15 +140,81 @@ function hosting_api_task_available($request) {
       // Whether the panel asks before it starts it.
       'asks' => !empty($known[$type]['dialog']),
     );
-    if ($asked !== NULL) {
-      $task['fields'] = $fields ? hosting_api_task_offer($fields, hosting_api_task_look($site, $type)) : array();
+    if ($asked === NULL) {
+      $task['last'] = isset($ended[$type]) ? $ended[$type] : NULL;
+      if ($why !== '') {
+        $closed[] = $task + array('why' => $why);
+        continue;
+      }
+    }
+    else {
+      $form = $task['asks'] ? hosting_api_task_look($site, $type) : array();
+      $task['fields'] = hosting_api_task_offer($fields, hosting_api_task_controls($form));
+      $task['notes'] = hosting_api_task_notes($form);
     }
     $tasks[] = $task;
   }
   if ($asked !== NULL && !$tasks) {
     hosting_api_refuse('not_allowed', 'This task cannot be started now, or not by you.');
   }
-  return array('tasks' => $tasks);
+  return $about + array('tasks' => $tasks) + ($asked === NULL ? array('closed' => $closed) : array());
+}
+
+/**
+ * Why a task cannot be started on a site at this moment.
+ *
+ * @return string|null
+ *   '' when it can; NULL when it is not for this person, or not for this site
+ *   whatever becomes of it: then nothing is said of it.
+ */
+function hosting_api_task_closed($site, $type) {
+  if (hosting_api_task_is_open($site, $type)) {
+    $waiting = hosting_task_outstanding($site->nid, $type);
+    if ($waiting) {
+      return node_load($waiting)->task_status == HOSTING_TASK_PROCESSING ? 'It is running now.' : 'It is waiting to run.';
+    }
+    if (hosting_api_task_is_on_backups_page($site, $type) && hosting_api_backup_task($site->nid)) {
+      return 'A task for the backups of this site has not ended yet.';
+    }
+    return '';
+  }
+  if (hosting_task_outstanding($site->nid, 'delete')) {
+    return NULL;
+  }
+  // The panel's own rules asked about the site as it would be otherwise.
+  $words = array(
+    HOSTING_SITE_DISABLED => array('as' => HOSTING_SITE_ENABLED, 'not' => 'disable', 'why' => 'The site is disabled.'),
+    HOSTING_SITE_QUEUED => array('as' => HOSTING_SITE_ENABLED, 'not' => 'disable', 'why' => 'The site is not installed yet.'),
+    HOSTING_SITE_ENABLED => array('as' => HOSTING_SITE_DISABLED, 'not' => 'enable', 'why' => 'Disable the site first.'),
+  );
+  if (!isset($words[$site->site_status]) || $words[$site->site_status]['not'] === $type) {
+    return NULL;
+  }
+  $other = clone $site;
+  $other->site_status = $words[$site->site_status]['as'];
+  return hosting_api_task_is_open($other, $type) ? $words[$site->site_status]['why'] : NULL;
+}
+
+/**
+ * How the last task of each type ended on a site or platform, keyed by type.
+ *
+ * One that was cancelled before it ran is none. The number is for who may list
+ * tasks, as beside the site.
+ */
+function hosting_api_task_last_ended($nid) {
+  $shown = user_access('access task logs');
+  $last = array();
+  $rows = db_query('SELECT t.nid, t.task_type, t.task_status, t.executed, t.delta FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE t.rid = :nid AND t.executed > 0 ORDER BY t.vid', array(':nid' => $nid));
+  foreach ($rows as $row) {
+    if (hosting_api_task_is_finished($row->task_status)) {
+      $last[$row->task_type] = array(
+        'nid' => $shown ? (int) $row->nid : NULL,
+        'status' => hosting_api_task_status($row->task_status),
+        'finished' => (int) $row->executed + (int) $row->delta,
+      );
+    }
+  }
+  return $last;
 }
 
 /**
@@ -559,7 +634,7 @@ function hosting_api_task_refuse($errors, $fields) {
 }
 
 /**
- * Builds a task's dialog for this person and gives its controls.
+ * Builds a task's dialog for this person. Nothing is sent.
  */
 function hosting_api_task_look($site, $type) {
   $state = array('programmed' => TRUE, 'programmed_bypass_access_check' => FALSE, 'values' => array(), 'input' => array()) + form_state_defaults();
@@ -570,7 +645,31 @@ function hosting_api_task_look($site, $type) {
   // A look at the form is no submit: nothing is left behind of it.
   form_clear_error();
   drupal_get_messages();
-  return hosting_api_task_controls($form);
+  return $form;
+}
+
+/**
+ * The plain texts of a dialog that stand between its fields, in their order.
+ *
+ * Without the first one, which is the description of the task.
+ */
+function hosting_api_task_notes($form) {
+  $notes = array();
+  foreach (element_children($form, TRUE) as $key) {
+    $child = $form[$key];
+    if ((isset($child['#access']) && !$child['#access']) || in_array($key, array('help', 'actions'), TRUE)) {
+      continue;
+    }
+    if (isset($child['#markup'])) {
+      $text = hosting_api_task_words($child['#markup']);
+      $title = isset($child['#title']) ? hosting_api_task_words($child['#title']) : '';
+      if ($text !== '') {
+        $notes[] = $title === '' ? $text : $title . ': ' . $text;
+      }
+    }
+    $notes = array_merge($notes, hosting_api_task_notes($child));
+  }
+  return $notes;
 }
 
 /**

@@ -646,6 +646,19 @@ function hosting_api_check_confirm($body, $name) {
 }
 
 /**
+ * How many rows one page of a list has: 50, or 100 for who asks for them.
+ */
+function hosting_api_row_limit($sent) {
+  if (!isset($sent['rows'])) {
+    return HOSTING_API_ROWS;
+  }
+  if (!in_array($sent['rows'], array('50', '100'), TRUE)) {
+    hosting_api_refuse('bad_request', 'The field rows takes 50 or 100.');
+  }
+  return (int) $sent['rows'];
+}
+
+/**
  * Reads one page of a list in the order of its names.
  *
  * The bookmark holds the name and the number of the last row, so the list goes
@@ -655,13 +668,7 @@ function hosting_api_check_confirm($body, $name) {
  *   The rows, and the bookmark of the next page or NULL.
  */
 function hosting_api_page_by_name($query, $sent, $name, $number) {
-  $limit = HOSTING_API_ROWS;
-  if (isset($sent['rows'])) {
-    if (!in_array($sent['rows'], array('50', '100'), TRUE)) {
-      hosting_api_refuse('bad_request', 'The field rows takes 50 or 100.');
-    }
-    $limit = (int) $sent['rows'];
-  }
+  $limit = hosting_api_row_limit($sent);
   if (isset($sent['after'])) {
     $mark = array();
     if (!preg_match('/^([1-9][0-9]{0,9})-(.{0,255})$/Dsu', $sent['after'], $mark)) {
