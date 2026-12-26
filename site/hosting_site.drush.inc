@@ -112,6 +112,11 @@ function hosting_site_drush_context_import($context, &$node) {
 function drush_hosting_site_pre_hosting_task($task) {
   $task = &drush_get_context('HOSTING_TASK');
 
+  if ($task->task_type == 'import') {
+    // Asked now: the backend runs a waiting Verify within the Import.
+    $task->ref_edited = (bool) hosting_task_queued_nid($task->rid, 'verify');
+  }
+
   if ($task->task_type == 'restore') {
     if (!hosting_site_task_backups_are_own($task->rid, 'restore', $task->task_args)) {
       return drush_set_error('HOSTING_BACKUP_NOT_OF_SITE', dt('The backup this task names is not a backup of this site: nothing was restored.'));
@@ -441,9 +446,10 @@ function hosting_site_post_hosting_backup_task($task, $data) {
  * What a person has changed on a site that is being imported, of the fields an
  * Import writes and the site's form has.
  *
- * Changed since the Import began, or before it while it waited: then the
- * Verify of that save waits still, and what the site has got is newer than
- * what the backend knows.
+ * Changed since the Import began, or before it while it waited: the Verify of
+ * that save waited as well (ref_edited), and what the site had got by then is
+ * newer than what the backend knows. The default client is what a site found
+ * on the server has before its Import, and nobody's choice.
  */
 function hosting_site_edited_since($task) {
   $edited = array();
@@ -451,13 +457,13 @@ function hosting_site_edited_since($task) {
   if (empty($task->ref_begun) || !is_object($now)) {
     return $edited;
   }
-  $waits = hosting_task_queued_nid($task->rid, 'verify');
   foreach (array('client', 'aliases', 'redirection', 'http_basic_auth_username', 'http_basic_auth_password', 'http_basic_auth_message', 'http_basic_auth_whitelist') as $name) {
     $old = isset($task->ref_begun->$name) ? $task->ref_begun->$name : NULL;
     $new = isset($now->$name) ? $now->$name : NULL;
     // As text: "0123" is another password than "123".
     $same = (is_array($old) || is_array($new)) ? array_values((array) $old) === array_values((array) $new) : (string) $old === (string) $new;
-    if (!$same || ($waits && !empty($new) && $name != 'client')) {
+    $given = !empty($task->ref_edited) && !empty($new) && ($name != 'client' || $new != hosting_get_default_client());
+    if (!$same || $given) {
       $edited[$name] = $new;
     }
   }
@@ -479,6 +485,12 @@ function hosting_site_post_hosting_import_task($task, $data) {
   hosting_task_ref_lay($task, $node);
   if (isset($data['self']['db_name'])) {
     $node->db_name = $data['self']['db_name'];
+  }
+  if (isset($edited['aliases'])) {
+    // Beside the names found on the server, less those taken away.
+    $gone = array_diff((array) $task->ref_begun->aliases, (array) $edited['aliases']);
+    $found = !empty($node->aliases) && is_array($node->aliases) ? array_diff($node->aliases, $gone) : array();
+    $edited['aliases'] = array_values(array_unique(array_merge($found, (array) $edited['aliases'])));
   }
   foreach ($edited as $name => $value) {
     $node->$name = $value;

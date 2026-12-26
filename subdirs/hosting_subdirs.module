@@ -457,7 +457,7 @@ function hosting_subdirs_post_hosting_migrate_task($task, $data) {
   // Clean up the automatic subdir alias and redirection, as they'll be
   // re-generated with the new domain.
   $site->aliases = array_values(array_diff($site->aliases, array($site->redirection)));
-  $site->redirection = FALSE;
+  $site->redirection = 0;
 }
 
 /**
