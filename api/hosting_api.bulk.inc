@@ -26,7 +26,7 @@ define('HOSTING_API_BULK_SECONDS', 10);
  */
 function hosting_api_bulk_sites($request) {
   // What the panel's own list asks before it shows the actions.
-  if (!user_access('administer sites')) {
+  if (!user_access('view site') || !user_access('administer sites')) {
     hosting_api_refuse('not_allowed');
   }
   $body = $request['body'];
@@ -36,8 +36,7 @@ function hosting_api_bulk_sites($request) {
   if (!in_array($type, $types, TRUE)) {
     $wrong['type'] = 'This has to be one of these words: ' . implode(', ', $types) . '.';
   }
-  $after = isset($body['next']) ? $body['next'] : '0';
-  if (!is_string($after) || !preg_match('/^(?:0|[1-9][0-9]{0,9})$/D', $after)) {
+  if (isset($body['next']) && !is_string($body['next'])) {
     $wrong['next'] = 'This takes the value of "next" from the answer before.';
   }
   if (isset($body['sites']) === isset($body['all'])) {
@@ -69,20 +68,21 @@ function hosting_api_bulk_sites($request) {
   }
   else {
     $many = $body['expect'];
-    $nids = hosting_api_bulk_listed($body['all'], $after === '0' ? $many : NULL);
+    $nids = isset($body['next']) ? array() : hosting_api_bulk_listed($body['all'], $many);
   }
   hosting_api_bulk_check_confirm($type, $many, $body);
+  if (isset($body['next'])) {
+    // Those that were left, never what the list has by now.
+    $nids = hosting_api_bulk_rest($body['next'], $type, $many);
+  }
 
   $start = microtime(TRUE);
   $queued = 0;
   $left_out = array();
   $next = NULL;
-  $nids = array_values(array_filter($nids, function ($nid) use ($after) {
-    return $nid > (int) $after;
-  }));
   foreach ($nids as $i => $nid) {
     if (microtime(TRUE) - $start > HOSTING_API_BULK_SECONDS) {
-      $next = (string) $nids[$i - 1];
+      $next = hosting_api_bulk_next(array_slice($nids, $i), $type, $many);
       break;
     }
     if ($i % 50 === 0) {
@@ -120,11 +120,31 @@ function hosting_api_bulk_sites($request) {
 }
 
 /**
+ * What the next call sends to go on: the sites that are left, sealed for this
+ * person, this type and the number that was confirmed.
+ */
+function hosting_api_bulk_next($nids, $type, $many) {
+  $list = implode('.', $nids);
+  $seal = hash_hmac('sha256', json_encode(array('bulk', (int) $GLOBALS['user']->uid, $type, $many, $list)), drupal_get_private_key());
+  return substr($seal, 0, 32) . '.' . $list;
+}
+
+/**
+ * The sites a call before this one has left.
+ */
+function hosting_api_bulk_rest($next, $type, $many) {
+  $nids = array_map('intval', array_slice(explode('.', $next), 1));
+  if (!$nids || !hash_equals(hosting_api_bulk_next($nids, $type, $many), $next)) {
+    hosting_api_refuse('invalid', '', array('next' => 'This takes the value of "next" from the answer before, with the same body.'));
+  }
+  return $nids;
+}
+
+/**
  * The numbers of the sites a list has under some filters, the lowest first.
  *
- * @param int|null $expect
- *   How many there have to be, or NULL further on: what this very run has
- *   queued can have changed the list already.
+ * @param int $expect
+ *   How many there have to be.
  */
 function hosting_api_bulk_listed($filters, $expect) {
   $known = array('name', 'state', 'kind', 'client', 'platform', 'profile');
@@ -146,7 +166,7 @@ function hosting_api_bulk_listed($filters, $expect) {
     hosting_api_sites_in_state($query, $state);
   }
   $nids = array_map('intval', $query->fields('n', array('nid'))->orderBy('n.nid')->execute()->fetchCol());
-  if ($expect !== NULL && count($nids) !== $expect) {
+  if (count($nids) !== $expect) {
     hosting_api_refuse('changed', 'The list has changed since it was looked at.', array(), array('total' => count($nids)));
   }
   return $nids;
