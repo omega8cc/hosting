@@ -566,14 +566,14 @@ function hosting_api_site_offer($controls) {
       if (isset($field[3]) && in_array((string) $value, $field[3], TRUE)) {
         return array_search((string) $value, $field[3], TRUE);
       }
-      if ($field[1] === 'yes') {
-        return (bool) $value;
-      }
       return $words ? (isset($words[$value]) ? $words[$value] : NULL) : ($numbers ? (int) $value : hosting_api_text($value));
     };
     $value = $controls[$control]['#value'];
     // FALSE is what a site without a redirection loads as.
     $offer[$name] = array('value' => strlen((string) $value) ? $say($value) : NULL);
+    if ($field[1] === 'yes') {
+      $offer[$name] = array('value' => (bool) $value);
+    }
     if (isset($controls[$control]['#options'])) {
       $offer[$name]['choices'] = array();
       foreach ($controls[$control]['#options'] as $option => $label) {
