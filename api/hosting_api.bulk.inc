@@ -29,8 +29,26 @@ function hosting_api_bulk_sites($request) {
   if (!user_access('view site') || !user_access('administer sites')) {
     hosting_api_refuse('not_allowed');
   }
-  $body = $request['body'];
-  $types = array('backup', 'delete', 'disable', 'enable', 'verify');
+  return hosting_api_bulk_run($request['body'], 'site', array('backup', 'delete', 'disable', 'enable', 'verify'), 'hosting_api_bulk_listed', 'hosting_api_bulk_refusal');
+}
+
+/**
+ * Queues a task for each of many sites or platforms, as far as one call comes
+ * in its time.
+ *
+ * @param string $kind
+ *   "site" or "platform". They are named in the field "sites" or "platforms".
+ * @param array $types
+ *   The tasks there are for many at once.
+ * @param callable $listed
+ *   Given the filters of a list and how many there have to be, gives the
+ *   numbers, the lowest first.
+ * @param callable $refusal
+ *   Given one of them, or FALSE, and the type, says why no task is queued for
+ *   it, or ''.
+ */
+function hosting_api_bulk_run($body, $kind, $types, $listed, $refusal) {
+  $names = $kind . 's';
   $wrong = array();
   $type = isset($body['type']) ? $body['type'] : NULL;
   if (!in_array($type, $types, TRUE)) {
@@ -39,41 +57,41 @@ function hosting_api_bulk_sites($request) {
   if (isset($body['next']) && !is_string($body['next'])) {
     $wrong['next'] = 'This takes the value of "next" from the answer before.';
   }
-  if (isset($body['sites']) === isset($body['all'])) {
-    $wrong['sites'] = 'Name the sites here, or in "all" the filters of a list.';
+  if (isset($body[$names]) === isset($body['all'])) {
+    $wrong[$names] = 'Name the ' . $names . ' here, or in "all" the filters of a list.';
   }
-  elseif (isset($body['sites'])) {
-    $sites = $body['sites'];
-    if (!is_array($sites) || !$sites || array_values($sites) !== $sites || array_filter($sites, 'is_int') !== $sites) {
-      $wrong['sites'] = 'This has to be a list of numbers.';
+  elseif (isset($body[$names])) {
+    $named = $body[$names];
+    if (!is_array($named) || !$named || array_values($named) !== $named || array_filter($named, 'is_int') !== $named) {
+      $wrong[$names] = 'This has to be a list of numbers.';
     }
-    elseif (count($sites) > HOSTING_API_BULK_SITES) {
-      $wrong['sites'] = 'At most ' . HOSTING_API_BULK_SITES . ' at once.';
+    elseif (count($named) > HOSTING_API_BULK_SITES) {
+      $wrong[$names] = 'At most ' . HOSTING_API_BULK_SITES . ' at once.';
     }
   }
   elseif (!is_array($body['all'])) {
     $wrong['all'] = 'This has to be an object with the filters of the list.';
   }
   elseif (!isset($body['expect']) || !is_int($body['expect'])) {
-    $wrong['expect'] = 'This field is needed: how many sites the list had.';
+    $wrong['expect'] = 'This field is needed: how many ' . $names . ' the list had.';
   }
   if ($wrong) {
     hosting_api_refuse('invalid', '', $wrong);
   }
 
-  if (isset($body['sites'])) {
-    $nids = array_unique($sites);
+  if (isset($body[$names])) {
+    $nids = array_unique($named);
     sort($nids);
     $many = count($nids);
   }
   else {
     $many = $body['expect'];
-    $nids = isset($body['next']) ? array() : hosting_api_bulk_listed($body['all'], $many);
+    $nids = isset($body['next']) ? array() : $listed($body['all'], $many);
   }
-  hosting_api_bulk_check_confirm($type, $many, $body);
+  hosting_api_bulk_check_confirm($type, $many, $body, $names);
   if (isset($body['next'])) {
     // Those that were left, never what the list has by now.
-    $nids = hosting_api_bulk_rest($body['next'], $type, $many);
+    $nids = hosting_api_bulk_rest($body['next'], $kind, $type, $many);
   }
 
   $start = microtime(TRUE);
@@ -82,7 +100,7 @@ function hosting_api_bulk_sites($request) {
   $next = NULL;
   foreach ($nids as $i => $nid) {
     if (microtime(TRUE) - $start > HOSTING_API_BULK_SECONDS) {
-      $next = hosting_api_bulk_next(array_slice($nids, $i), $type, $many);
+      $next = hosting_api_bulk_next(array_slice($nids, $i), $kind, $type, $many);
       break;
     }
     if ($i % 50 === 0) {
@@ -90,8 +108,8 @@ function hosting_api_bulk_sites($request) {
       entity_get_controller('node')->resetCache();
       node_load_multiple(array_slice($nids, $i, 50));
     }
-    $site = $nid > 0 ? node_load($nid) : FALSE;
-    $why = hosting_api_bulk_refusal($site, $type);
+    $node = $nid > 0 ? node_load($nid) : FALSE;
+    $why = $refusal($node, $type);
     if ($why === '') {
       $task = hosting_add_task($nid, $type);
       $said = hosting_api_form_warnings();
@@ -102,7 +120,7 @@ function hosting_api_bulk_sites($request) {
       $why = $said ? implode(' ', $said) : 'The panel did not queue it.';
     }
     $left_out[] = array(
-      'site' => $site && $site->type === 'site' && node_access('view', $site) ? hosting_api_reference($nid) : array('nid' => $nid, 'name' => NULL),
+      $kind => $node && $node->type === $kind && node_access('view', $node) ? hosting_api_reference($nid) : array('nid' => $nid, 'name' => NULL),
       'why' => $why,
     );
   }
@@ -120,21 +138,21 @@ function hosting_api_bulk_sites($request) {
 }
 
 /**
- * What the next call sends to go on: the sites that are left, sealed for this
+ * What the next call sends to go on: those that are left, sealed for this
  * person, this type and the number that was confirmed.
  */
-function hosting_api_bulk_next($nids, $type, $many) {
+function hosting_api_bulk_next($nids, $kind, $type, $many) {
   $list = implode('.', $nids);
-  $seal = hash_hmac('sha256', json_encode(array('bulk', (int) $GLOBALS['user']->uid, $type, $many, $list)), drupal_get_private_key());
+  $seal = hash_hmac('sha256', json_encode(array('bulk', $kind, (int) $GLOBALS['user']->uid, $type, $many, $list)), drupal_get_private_key());
   return substr($seal, 0, 32) . '.' . $list;
 }
 
 /**
- * The sites a call before this one has left.
+ * Those a call before this one has left.
  */
-function hosting_api_bulk_rest($next, $type, $many) {
+function hosting_api_bulk_rest($next, $kind, $type, $many) {
   $nids = array_map('intval', array_slice(explode('.', $next), 1));
-  if (!$nids || !hash_equals(hosting_api_bulk_next($nids, $type, $many), $next)) {
+  if (!$nids || !hash_equals(hosting_api_bulk_next($nids, $kind, $type, $many), $next)) {
     hosting_api_refuse('invalid', '', array('next' => 'This takes the value of "next" from the answer before, with the same body.'));
   }
   return $nids;
@@ -173,14 +191,14 @@ function hosting_api_bulk_listed($filters, $expect) {
 }
 
 /**
- * Refuses to delete many sites until their number was typed.
+ * Refuses to delete many sites or platforms until their number was typed.
  */
-function hosting_api_bulk_check_confirm($type, $many, $body) {
+function hosting_api_bulk_check_confirm($type, $many, $body, $names) {
   if ($type !== 'delete') {
     hosting_api_check_names(array_intersect_key($body, array('confirm' => 1)), array());
   }
   elseif (!isset($body['confirm']) || $body['confirm'] !== $many) {
-    hosting_api_refuse('invalid', '', array('confirm' => 'Type how many sites are to be deleted, to confirm: ' . $many));
+    hosting_api_refuse('invalid', '', array('confirm' => 'Type how many ' . $names . ' are to be deleted, to confirm: ' . $many));
   }
 }
 

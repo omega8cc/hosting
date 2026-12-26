@@ -149,6 +149,89 @@ function hosting_api_platform_remove_record($request) {
 }
 
 /**
+ * POST platforms/tasks: queues a task for each of some platforms, or for all a
+ * list has, as the panel's own list has it.
+ */
+function hosting_api_platform_bulk($request) {
+  module_load_include('inc', 'hosting_api', 'hosting_api.bulk');
+  $types = hosting_api_platform_bulk_types();
+  if (!$types) {
+    hosting_api_refuse('not_allowed');
+  }
+  return hosting_api_bulk_run($request['body'], 'platform', $types, 'hosting_api_platform_bulk_listed', 'hosting_api_platform_bulk_refusal');
+}
+
+/**
+ * The tasks the panel's list of platforms offers this person for several.
+ */
+function hosting_api_platform_bulk_types() {
+  $types = array();
+  foreach (user_access('view platform') ? array('delete', 'dlock', 'dunlock', 'lock', 'unlock', 'verify') : array() as $type) {
+    // The list asks for the permission to run each action.
+    if (!module_exists('actions_permissions') || user_access('execute hosting_platform_' . $type . '_action')) {
+      $types[] = $type;
+    }
+  }
+  return $types;
+}
+
+/**
+ * The numbers of the platforms a list has under some filters, the lowest first.
+ *
+ * @param int $expect
+ *   How many there have to be.
+ */
+function hosting_api_platform_bulk_listed($filters, $expect) {
+  $names = array();
+  foreach ($filters as $name => $value) {
+    if (!in_array((string) $name, array('name', 'kind', 'state'), TRUE)) {
+      $names['all.' . $name] = 1;
+    }
+    elseif (!is_string($value)) {
+      hosting_api_refuse('invalid', '', array('all.' . $name => 'This takes one value, as in the list.'));
+    }
+  }
+  hosting_api_check_names($names, array());
+  $nids = array_map('intval', hosting_api_platform_filtered($filters)->fields('n', array('nid'))->orderBy('n.nid')->execute()->fetchCol());
+  if (count($nids) !== $expect) {
+    hosting_api_refuse('changed', 'The list has changed since it was looked at.', array(), array('total' => count($nids)));
+  }
+  return $nids;
+}
+
+/**
+ * Why this task is not queued for this platform now, or '' when it is.
+ */
+function hosting_api_platform_bulk_refusal($platform, $type) {
+  if (!$platform || $platform->type !== 'platform' || !node_access('view', $platform)) {
+    return 'There is no such platform.';
+  }
+  if ($platform->platform_status == HOSTING_PLATFORM_DELETED) {
+    return 'The platform is deleted.';
+  }
+  // Another change of the same platform goes first. Let go at the request's
+  // end, after everything is saved.
+  if (!hosting_api_try_lock('hosting_api:object:' . $platform->nid)) {
+    return 'Something else is being changed about this platform at the moment.';
+  }
+  $why = hosting_api_task_closed($platform, $type);
+  if ($why !== NULL) {
+    return $why;
+  }
+  if (hosting_task_outstanding($platform->nid, 'delete')) {
+    return 'The platform is being deleted.';
+  }
+  if (hosting_api_is_panel_platform($platform)) {
+    return 'The panel runs on this platform.';
+  }
+  $done = array('lock' => HOSTING_PLATFORM_LOCKED, 'unlock' => HOSTING_PLATFORM_ENABLED);
+  if (isset($done[$type]) && $platform->platform_status == $done[$type]) {
+    return $type === 'lock' ? 'The platform is locked already.' : 'The platform is not locked.';
+  }
+  return 'This task cannot be started for this platform, or not by you.';
+}
+
+/**
  * The ways to build a platform, by the interface's word and the form's.
  */
 function hosting_api_platform_ways() {

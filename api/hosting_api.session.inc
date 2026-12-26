@@ -119,6 +119,7 @@ function hosting_api_session_facts($account, $sign_in) {
     unset($facts['user']['mail']);
     return $facts;
   }
+  module_load_include('inc', 'hosting_api', 'hosting_api.platform');
   $clients = array();
   foreach (array_keys(hosting_get_client_from_user($account->uid)) as $nid) {
     $client = hosting_api_reference($nid);
@@ -140,6 +141,7 @@ function hosting_api_session_facts($account, $sign_in) {
       'bulk' => user_access('view site') && user_access('administer sites'),
       'list_tasks' => user_access('access task logs'),
       'list_platforms' => user_access('view platform'),
+      'bulk_platforms' => (bool) hosting_api_platform_bulk_types(),
       'make_platform' => hosting_api_page_is_open('node/add/platform'),
       'list_clients' => user_access('view client'),
       'make_client' => hosting_api_page_is_open('node/add/client'),
