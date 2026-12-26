@@ -199,9 +199,11 @@ function hosting_menu_alter(&$items) {
   }
 
   // Every settings page asks for who administers hosting too: the one of the
-  // clients opens to who administers clients.
+  // clients opens to who administers clients, and the one that says who may
+  // register and which role gets a new module's permissions to who administers
+  // users.
   foreach ($items as $path => $item) {
-    if (strpos($path, 'admin/hosting') !== 0 || !(isset($item['access callback']) || isset($item['access arguments']))) {
+    if (!preg_match('@^admin/(hosting|config/people/accounts)(/|$)@', $path) || !(isset($item['access callback']) || isset($item['access arguments']))) {
       continue;
     }
     $callback = isset($item['access callback']) ? $item['access callback'] : 'user_access';
