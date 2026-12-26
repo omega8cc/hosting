@@ -197,6 +197,33 @@ function hosting_menu_alter(&$items) {
       $items[$path]['access callback'] = 'hosting_host_keeps_page_access';
     }
   }
+
+  // Every settings page asks for who administers hosting too: the one of the
+  // clients opens to who administers clients.
+  foreach ($items as $path => $item) {
+    if (strpos($path, 'admin/hosting') !== 0 || !(isset($item['access callback']) || isset($item['access arguments']))) {
+      continue;
+    }
+    $callback = isset($item['access callback']) ? $item['access callback'] : 'user_access';
+    if (is_string($callback)) {
+      $arguments = isset($item['access arguments']) ? $item['access arguments'] : array();
+      $items[$path]['access arguments'] = array_merge(array($callback), $arguments);
+      $items[$path]['access callback'] = 'hosting_host_settings_access';
+    }
+  }
+}
+
+/**
+ * Access callback of the panel's settings pages.
+ *
+ * @param string $callback
+ *   The page's own access callback; its arguments follow.
+ */
+function hosting_host_settings_access($callback) {
+  if ((hosting_host_is_away() && !user_access('administer hosting')) || !function_exists($callback)) {
+    return FALSE;
+  }
+  return call_user_func_array($callback, array_slice(func_get_args(), 1));
 }
 
 /**
