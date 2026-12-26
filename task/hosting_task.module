@@ -1172,8 +1172,9 @@ function hosting_add_task($nid, $type, $args = NULL, $status = HOSTING_TASK_QUEU
   }
 
   // The actions of the lists queue what is ticked and ask nobody's access. The
-  // web without a person (cron) is the panel's own.
-  $kept = !empty($user->uid) ? node_load($nid) : FALSE;
+  // web without a person (cron) is the panel's own, and so is the Verify after
+  // a save: the panel makes a server record of its own in a person's request.
+  $kept = !empty($user->uid) && $type != 'verify' ? node_load($nid) : FALSE;
   if ($kept && hosting_host_keeps_task($kept, $type)) {
     drupal_set_message(hosting_host_keeps_message($kept), 'error');
     return FALSE;
