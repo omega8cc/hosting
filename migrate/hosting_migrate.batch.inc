@@ -208,23 +208,41 @@ function hosting_migrate_platform_submit($form, &$form_state) {
  * Batch callback for platform migration submission.
  */
 function hosting_migrate_platform_submit_batch($site_id, $target_platform, $url, $platform_task_vid, &$context) {
-  $site = node_load($site_id);
+  $done = hosting_migrate_platform_queue(node_load($site_id), $target_platform, $url, $platform_task_vid);
+  $context['results'][$done['task'] ? 'queued' : 'refused'][] = $done['url'];
+}
+
+/**
+ * Queues the Migrate of one site of a platform, and logs it on the platform.
+ *
+ * @param object $site
+ *   The site node.
+ * @param int $target_platform
+ *   The platform it goes to.
+ * @param string $url
+ *   Its name, which stays.
+ * @param int $platform_task_vid
+ *   The revision of the task that stands for the whole run on the platform.
+ *
+ * @return array
+ *   'task', what hosting_add_task() gave, and 'url'.
+ */
+function hosting_migrate_platform_queue($site, $target_platform, $url, $platform_task_vid) {
   if (function_exists('idna_convert_encode')) {
     $url = idna_convert_encode($url);
   }
-  $task = hosting_add_task($site_id, 'migrate', array(
+  $task = hosting_add_task($site->nid, 'migrate', array(
     'target_platform' => $target_platform,
     'new_uri' => $url,
     'new_db_server' => $site->db_server,
   ));
   if ($task) {
-    $context['results']['queued'][] = $url;
     hosting_task_log($platform_task_vid, 'success', t("Migrate task for !url created", array('!url' => $url)));
   }
   else {
-    $context['results']['refused'][] = $url;
     hosting_task_log($platform_task_vid, 'warning', t("No Migrate task for !url was created", array('!url' => $url)));
   }
+  return array('task' => $task, 'url' => $url);
 }
 
 /**
@@ -277,39 +295,46 @@ function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
     $context['sandbox']['progress'] = 0;
   }
   $site = node_load($site_id);
-  $profile = node_load($site->profile);
   $batch = &batch_get();
+  $judged = hosting_migrate_platform_judge($site, $target_platform);
+  $batch['form_state']['storage']['status'][$site->nid] = $judged['status'];
+  if ($judged['instance']) {
+    $batch['form_state']['storage']['instance'][$site->nid] = $judged['instance'];
+  }
+  $batch['form_state']['storage'][$judged['passed'] ? 'passed' : 'failed'][$site->nid] = hosting_site_get_domain($site->title);
+  if ($judged['passed']) {
+    return TRUE;
+  }
+}
+
+/**
+ * Whether a site can go to another platform with "Migrate Sites".
+ *
+ * @return array
+ *   'passed'; 'status' with the numbers 'error', 'missing' and 'upgrade'; and
+ *   'instance', the install profile's on that platform, or 0.
+ */
+function hosting_migrate_platform_judge($site, $target_platform) {
+  $failed = array('passed' => FALSE, 'status' => array('error' => 1, 'missing' => 0, 'upgrade' => 0), 'instance' => 0);
   // A site whose Migrate task is denied by the task's own access callback
   // (a Grav or Textpattern site, where the backend refuses the task) fails
   // the evaluation here, so the batch never queues a task that can only
   // fail. The per-site dialog consults the same callback through the menu.
   if (!hosting_task_type_access($site, 'migrate')) {
-    $batch['form_state']['storage']['status'][$site->nid] = array(
-      'error' => 1,
-      'missing' => 0,
-      'upgrade' => 0,
-    );
-    $batch['form_state']['storage']['failed'][$site->nid] = hosting_site_get_domain($site->title);
-    return;
+    return $failed;
   }
   // Determine whether the install profile is available on the target platform
-  $profile_instance = hosting_migrate_profile_instance($site, $target_platform);
-  if ($profile_instance) {
-    $status = hosting_package_comparison($site->nid, $profile_instance->iid, 'site', 'profile');
-    $batch['form_state']['storage']['status'][$site->nid] = $status;
-    $batch['form_state']['storage']['instance'][$site->nid] = $profile_instance->iid;
-    // If there were no errors, this site passes and can be migrated
-    if (!$status['error'] && $profile->short_name != 'hostmaster') { // The hostmaster site can not be upgraded via the interface.
-      $batch['form_state']['storage']['passed'][$site->nid] = hosting_site_get_domain($site->title);
-      return TRUE;
-    }
+  $instance = hosting_migrate_profile_instance($site, $target_platform);
+  if (!$instance) {
+    return $failed;
   }
-  else {
-    $batch['form_state']['storage']['status'][$site->nid] = array(
-      'error' => 1,
-      'missing' => 0,
-      'upgrade' => 0,
-    );
-  }
-  $batch['form_state']['storage']['failed'][$site->nid] = hosting_site_get_domain($site->title);
+  $status = hosting_package_comparison($site->nid, $instance->iid, 'site', 'profile');
+  $profile = node_load($site->profile);
+  return array(
+    // If there were no errors, this site passes and can be migrated. The
+    // hostmaster site can not be upgraded via the interface.
+    'passed' => !$status['error'] && $profile->short_name != 'hostmaster',
+    'status' => $status,
+    'instance' => $instance->iid,
+  );
 }
