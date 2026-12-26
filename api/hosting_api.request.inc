@@ -523,6 +523,13 @@ function hosting_api_resume_sign_in($token, $set_up = FALSE) {
 }
 
 /**
+ * The lock a sign-in and the storing of a second step share.
+ */
+function hosting_api_second_step_lock($uid) {
+  return 'hosting_api:second_step:' . $uid;
+}
+
+/**
  * Whether an account has to have a second step of its sign-in and has none.
  */
 function hosting_api_lacks_second_step($account) {

@@ -109,6 +109,10 @@ if (class_exists('TfaTotpSetup') && class_exists('TfaBasicRecoveryCodeSetup')) {
  * GET account/second-step: how it stands for the own account.
  */
 function hosting_api_second_step_read($request) {
+  // Where there is such a page, it is for who may open it.
+  if (hosting_api_second_step_there() && !hosting_api_page_is_open('user/' . $GLOBALS['user']->uid . '/security/tfa')) {
+    hosting_api_refuse('not_allowed');
+  }
   return hosting_api_second_step_facts();
 }
 
@@ -170,7 +174,15 @@ function hosting_api_second_step_check($request) {
     $recovery = new HostingApiRecoveryCodeSetup(array('uid' => $account->uid));
     $codes = $recovery->toShow();
   }
-  $keep = array('step' => 'finish', 'seed' => $sealed['seed'], 'code' => preg_replace('/\s+/', '', $body['code']), 'codes' => $codes);
+  $keep = array(
+    'step' => 'finish',
+    'seed' => $sealed['seed'],
+    'code' => preg_replace('/\s+/', '', $body['code']),
+    'codes' => $codes,
+    // Whose wrong codes are forgotten when it is stored.
+    'address' => ip_address(),
+    'mark' => $sealed['mark'],
+  );
   return array('codes' => $codes) + hosting_api_second_step_seal($keep);
 }
 
@@ -193,9 +205,16 @@ function hosting_api_second_step_codes($request) {
  * this one goes on under a new token, which is in this answer alone.
  */
 function hosting_api_second_step_finish($request) {
+  // A sign-in with the password alone waits until this is stored, and is asked
+  // for a code then. Let go at the end of the request.
+  module_load_include('inc', 'hosting_api', 'hosting_api.session');
+  hosting_api_lock(hosting_api_second_step_lock($GLOBALS['user']->uid));
   $sealed = hosting_api_second_step_open($request['body'], 'finish');
   $app = $sealed['seed'] !== NULL;
   $account = hosting_api_second_step_check_open($app ? 'app-setup' : 'recovery-codes');
+  if ($app) {
+    hosting_api_believe_address($sealed['address']);
+  }
   $context = array('uid' => $account->uid);
   $full = $app && $sealed['codes'] !== NULL;
   $step = $sealed['codes'] !== NULL ? 'tfa_basic_recovery_code' : 'tfa_basic_totp';
@@ -208,10 +227,10 @@ function hosting_api_second_step_finish($request) {
   }
   $before = hosting_api_second_step_mark($account);
   $values = $step === 'tfa_basic_totp' ? array('code' => $sealed['code']) : array();
-  hosting_api_second_step_submit('tfa_basic_setup_form', array($account, $step), $values, $step === 'tfa_basic_totp' ? t('Continue') : t('I have saved these codes'), $storage);
+  $said = hosting_api_second_step_submit('tfa_basic_setup_form', array($account, $step), $values, $step === 'tfa_basic_totp' ? t('Continue') : t('I have saved these codes'), $storage);
   $facts = hosting_api_second_step_facts();
   if (!$facts['on'] || hosting_api_second_step_mark($account) === $before) {
-    throw new Exception('The set-up form of the second step stored nothing and gave no reason.');
+    throw new Exception('The set-up form of the second step stored nothing: ' . implode(' ', $said));
   }
   $once = array();
   if ($app) {
@@ -228,7 +247,7 @@ function hosting_api_second_step_finish($request) {
     ))->execute();
     $once['token'] = $token;
   }
-  return array('object' => 0, 'task' => 0, 'data' => $facts, 'once' => $once);
+  return array('object' => 0, 'task' => 0, 'data' => $facts + array('warnings' => $said), 'once' => $once);
 }
 
 /**
@@ -241,12 +260,12 @@ function hosting_api_second_step_off($request) {
   }
   hosting_api_second_step_check_open('disable');
   hosting_api_second_step_check_is_password($request['body']);
-  hosting_api_second_step_submit('tfa_basic_disable_form', array($account), array('current_pass' => $request['body']['current']), t('Switch off'));
+  $said = hosting_api_second_step_submit('tfa_basic_disable_form', array($account), array('current_pass' => $request['body']['current']), t('Switch off'));
   $facts = hosting_api_second_step_facts();
   if ($facts['on']) {
-    throw new Exception('The form that switches the second step off left it on and gave no reason.');
+    throw new Exception('The form that switches the second step off left it on: ' . implode(' ', $said));
   }
-  return array('object' => 0, 'task' => 0, 'data' => $facts);
+  return array('object' => 0, 'task' => 0, 'data' => $facts + array('warnings' => $said));
 }
 
 /**
@@ -303,12 +322,20 @@ function hosting_api_second_step_check_open($page) {
  */
 function hosting_api_second_step_check_password($body) {
   $uid = $GLOBALS['user']->uid;
-  if (!flood_is_allowed('hosting_api_password', HOSTING_API_TRIES, HOSTING_API_TRIES_WINDOW, $uid)) {
-    hosting_api_refuse('too_many_attempts', 'Too many tries. Try again later.');
+  // One try at a time, as with the codes.
+  $lock = 'hosting_api:account:' . $uid;
+  hosting_api_lock($lock);
+  try {
+    if (!flood_is_allowed('hosting_api_password', HOSTING_API_TRIES, HOSTING_API_TRIES_WINDOW, $uid)) {
+      hosting_api_refuse('too_many_attempts', 'Too many tries. Try again later.');
+    }
+    flood_register_event('hosting_api_password', HOSTING_API_TRIES_WINDOW, $uid);
+    hosting_api_second_step_check_is_password($body);
+    flood_clear_event('hosting_api_password', $uid);
   }
-  flood_register_event('hosting_api_password', HOSTING_API_TRIES_WINDOW, $uid);
-  hosting_api_second_step_check_is_password($body);
-  flood_clear_event('hosting_api_password', $uid);
+  finally {
+    lock_release($lock);
+  }
 }
 
 /**
@@ -326,6 +353,10 @@ function hosting_api_second_step_check_is_password($body) {
 
 /**
  * Submits one of the panel's forms for the second step as this person.
+ *
+ * @return array
+ *   What the panel said beside: that a mail could not be sent, say. The change
+ *   stands all the same, as on the page; the caller looks whether it is there.
  */
 function hosting_api_second_step_submit($form_id, $args, $values, $op, $storage = array()) {
   module_load_include('inc', 'tfa_basic', 'tfa_basic.pages');
@@ -336,11 +367,10 @@ function hosting_api_second_step_submit($form_id, $args, $values, $op, $storage 
     'build_info' => array('args' => $args),
   );
   drupal_form_submit($form_id, $state);
-  $errors = form_get_errors();
-  $said = drupal_get_messages();
-  if ($errors || !empty($said['error']) || !empty($said['warning'])) {
-    throw new Exception('The form ' . $form_id . ' refused: ' . hosting_api_form_words(implode(' ', $errors ? $errors : call_user_func_array('array_merge', array_values(array_intersect_key($said, array('error' => 1, 'warning' => 1)))))));
+  if ($errors = form_get_errors()) {
+    throw new Exception('The form ' . $form_id . ' refused: ' . hosting_api_form_words(implode(' ', $errors)));
   }
+  return hosting_api_form_warnings();
 }
 
 /**

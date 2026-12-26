@@ -54,9 +54,6 @@ function hosting_api_session_start($request) {
     hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
   }
   hosting_api_check_open_for_person(TRUE);
-  // Last, because a right code is used up by it.
-  hosting_api_check_second_factor($account, isset($body['code']) ? $body['code'] : '');
-
   $token = bin2hex(drupal_random_bytes(32));
   $row = (object) array(
     'token_hash' => hash_hmac('sha256', $token, hosting_api_box_key()),
@@ -65,7 +62,19 @@ function hosting_api_session_start($request) {
     'created' => REQUEST_TIME,
     'used' => REQUEST_TIME,
   );
-  drupal_write_record('hosting_api_token', $row);
+  // Not while a second step is being stored: that ends the sign-ins there are,
+  // and one that had asked for no code would come behind it.
+  module_load_include('inc', 'hosting_api', 'hosting_api.write');
+  $lock = hosting_api_second_step_lock($account->uid);
+  hosting_api_lock($lock);
+  try {
+    // Last, because a right code is used up by it.
+    hosting_api_check_second_factor($account, isset($body['code']) ? $body['code'] : '');
+    drupal_write_record('hosting_api_token', $row);
+  }
+  finally {
+    lock_release($lock);
+  }
 
   // As Drupal does at every sign-in: a one-time login link sent before it
   // stops working.
@@ -104,8 +113,11 @@ function hosting_api_session_end($request) {
 function hosting_api_session_facts($account, $sign_in) {
   module_load_include('inc', 'hosting_api', 'hosting_api.client');
   if (hosting_api_lacks_second_step($account)) {
-    // Its token opens nothing that this could tell about.
-    return array('only' => 'second_step', 'clients' => array(), 'may' => (object) array()) + hosting_api_session_times($account, $sign_in);
+    // Its token opens nothing that this could tell about, and the password alone
+    // is not enough to read the address in the account.
+    $facts = array('only' => 'second_step', 'clients' => array(), 'may' => (object) array()) + hosting_api_session_times($account, $sign_in);
+    unset($facts['user']['mail']);
+    return $facts;
   }
   $clients = array();
   foreach (array_keys(hosting_get_client_from_user($account->uid)) as $nid) {
