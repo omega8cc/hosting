@@ -13,6 +13,11 @@
 module_load_include('inc', 'hosting_api', 'hosting_api.read');
 
 /**
+ * How many clients a platform's list gives to choose from.
+ */
+define('HOSTING_API_CHOICES', 100);
+
+/**
  * What a caller may send for a client, and where the client form has it.
  *
  * Keyed by the field's name:
@@ -424,9 +429,7 @@ function hosting_api_client_editable($client) {
   foreach ($offer as $i => $field) {
     if ($field['name'] === 'remove_people') {
       foreach (hosting_client_users($client) as $uid => $name) {
-        if (!hosting_api_is_hosts_own($uid)) {
-          $offer[$i]['choices'][] = array('value' => (int) $uid, 'label' => hosting_api_text($name));
-        }
+        $offer[$i]['choices'][] = array('value' => (int) $uid, 'label' => hosting_api_text($name));
       }
     }
   }
@@ -457,7 +460,10 @@ function hosting_api_client_deletable($client) {
 }
 
 /**
- * Refuses people the form would pass over, or who are not this person's.
+ * Refuses people the form would pass over.
+ *
+ * User 1 joins and leaves a client as on the panel's page. What belongs to its
+ * own account is closed where people are changed.
  */
 function hosting_api_client_check_people($client, $sent) {
   if (!user_access('edit client users')) {
@@ -465,19 +471,11 @@ function hosting_api_client_check_people($client, $sent) {
     return;
   }
   $people = hosting_client_users($client);
-  $own = 'This login is the host\'s own: the clients it belongs to are not changed here.';
   $wrong = array();
   foreach (isset($sent['remove_people']) ? $sent['remove_people'] : array() as $i => $uid) {
     if (!isset($people[$uid])) {
       $wrong['remove_people.' . $i] = 'This person does not belong to this client.';
     }
-    elseif (hosting_api_is_hosts_own($uid)) {
-      $wrong['remove_people.' . $i] = $own;
-    }
-  }
-  $account = isset($sent['add_person']) && trim($sent['add_person']) !== '' ? user_load_by_name(trim($sent['add_person'])) : FALSE;
-  if ($account && hosting_api_is_hosts_own($account->uid)) {
-    $wrong['add_person'] = $own;
   }
   if ($wrong) {
     hosting_api_refuse('invalid', '', $wrong);
@@ -550,7 +548,7 @@ function hosting_api_is_panel_platform($platform) {
 }
 
 /**
- * Who may use a platform.
+ * Who may use a platform, and which clients this person may put on its list.
  */
 function hosting_api_client_platform_facts($platform) {
   $listed = isset($platform->clients) ? array_map('intval', array_values($platform->clients)) : array();
@@ -561,19 +559,31 @@ function hosting_api_client_platform_facts($platform) {
     // One that is gone can still be on the list, and keeps it from being empty.
     $clients[] = array('nid' => $nid, 'name' => $client ? $client['name'] : NULL);
   }
+  $query = db_select('node', 'n')
+    ->fields('n', array('nid', 'title'))
+    ->condition('n.type', 'client')
+    ->condition('n.status', NODE_PUBLISHED)
+    ->orderBy('n.title')
+    ->orderBy('n.nid')
+    ->range(0, HOSTING_API_CHOICES + 1)
+    ->addTag('node_access');
+  if ($listed) {
+    $query->condition('n.nid', $listed, 'NOT IN');
+  }
+  $rows = $query->execute()->fetchAll();
+  $more = (bool) hosting_api_cut($rows, HOSTING_API_CHOICES);
+  $choices = array();
+  foreach ($rows as $row) {
+    $choices[] = array('nid' => (int) $row->nid, 'name' => hosting_api_text($row->title));
+  }
   return array(
     'platform' => array('nid' => (int) $platform->nid, 'name' => hosting_api_text($platform->title)),
     'everybody' => !$listed,
     'clients' => $clients,
     'revision' => hosting_api_mark($listed),
+    'choices' => $choices,
+    'more' => $more,
   );
-}
-
-/**
- * Whether an account is user 1, and somebody else asks.
- */
-function hosting_api_is_hosts_own($uid) {
-  return $uid == 1 && $GLOBALS['user']->uid != 1;
 }
 
 /**
