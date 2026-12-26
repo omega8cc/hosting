@@ -106,10 +106,11 @@ function hosting_api_list_tasks($request) {
     $query->condition('t.task_status', $states[$state], 'IN');
   }
   $query = hosting_api_task_columns($query);
-  if (array_diff_key($sent, array('after' => 1, 'rows' => 1))) {
+  if (array_diff_key($sent, array('type' => 1, 'by' => 1, 'after' => 1, 'rows' => 1))) {
     list($rows, $next) = hosting_api_page_by_number($query, $sent);
   }
   else {
+    // Nothing the database has an index for.
     $limit = hosting_api_row_limit($sent);
     $rows = hosting_api_newest_tasks($query, $limit + 1, hosting_api_number($sent, 'after'));
     $next = hosting_api_cut($rows, $limit);
@@ -124,7 +125,7 @@ function hosting_api_list_tasks($request) {
 }
 
 /**
- * The newest rows of a query that asks for every task somebody may see.
+ * The newest rows of a query that asks for tasks of the whole history.
  *
  * Asked for the newest of all of them, the database may begin with whatever this
  * person has a right to, the whole history of a large account. So it is asked for
