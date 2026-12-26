@@ -2025,7 +2025,7 @@ function hosting_task_reap_orphaned_tasks() {
       continue;
     }
     $updated = db_update('hosting_task')
-      ->fields(array('task_status' => HOSTING_TASK_ERROR))
+      ->fields(array('task_status' => HOSTING_TASK_ERROR, 'delta' => max(0, $now - $row->executed)))
       ->condition('vid', $row->vid)
       ->condition('task_status', HOSTING_TASK_PROCESSING)
       ->execute();
