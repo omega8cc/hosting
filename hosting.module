@@ -182,69 +182,78 @@ function hosting_menu_alter(&$items) {
 
   // The pages that change a node ask hosting_host_keeps() first.
   $changes = array(
-    'node/%node/edit' => 'update',
-    'node/%node/delete' => 'delete',
-    'node/%node/revisions/%/revert' => 'update',
-    'node/%node/revisions/%/delete' => 'delete',
-    'node/%node/clients' => 'update',
+    'node/%node/edit' => 1,
+    'node/%node/delete' => 1,
+    'node/%node/revisions/%/revert' => 1,
+    'node/%node/revisions/%/delete' => 1,
+    'node/%node/clients' => 1,
+    'node/add/server' => 'server',
+    'hosting/servers/add' => 'server',
   );
-  foreach ($changes as $path => $op) {
+  foreach ($changes as $path => $what) {
     if (isset($items[$path]['access callback']) && is_string($items[$path]['access callback'])) {
       $arguments = isset($items[$path]['access arguments']) ? $items[$path]['access arguments'] : array();
-      $items[$path]['access arguments'] = array_merge(array($op, 1, $items[$path]['access callback']), $arguments);
+      $items[$path]['access arguments'] = array_merge(array($what, $items[$path]['access callback']), $arguments);
       $items[$path]['access callback'] = 'hosting_host_keeps_page_access';
     }
   }
 }
 
 /**
- * Access callback of the pages that change a node.
+ * Access callback of the pages that change a node or add a server.
  *
- * @param string $op
- *   'update' or 'delete'.
- * @param object $node
- *   The node the page is of.
+ * @param object|string $node
+ *   The node the page is of, or the type of the node it adds.
  * @param string $callback
  *   The page's own access callback; its arguments follow.
  */
-function hosting_host_keeps_page_access($op, $node, $callback) {
-  if (hosting_host_keeps($node, $op) || !function_exists($callback)) {
+function hosting_host_keeps_page_access($node, $callback) {
+  if (hosting_host_keeps($node) || !function_exists($callback)) {
     return FALSE;
   }
-  return call_user_func_array($callback, array_slice(func_get_args(), 3));
+  return call_user_func_array($callback, array_slice(func_get_args(), 2));
+}
+
+/**
+ * Whether this is a hosted panel and somebody else than its host.
+ *
+ * The variable hosting_panel_hosted is set in the settings of a hosted panel,
+ * for the web alone, so the command line is always the host's. The host is
+ * user 1. No permission is asked: a role that may edit the permissions could
+ * give itself any of them.
+ */
+function hosting_host_is_away() {
+  return variable_get('hosting_panel_hosted', FALSE) && $GLOBALS['user']->uid != 1;
 }
 
 /**
  * Whether a node of a hosted panel is its host's to change, not this person's.
  *
- * On a hosted panel (the variable hosting_panel_hosted, set in its settings
- * for the web alone) the servers, the platform the panel runs on and the
- * panel's own site are changed by who may administer servers. To be asked
- * beside node_access(), which asks no module about a role that bypasses node
- * access. The command line never sees the variable: it is the host's.
+ * The host keeps every server, the platform the panel runs on and the panel's
+ * own site. To be asked beside node_access(), which asks no module about a
+ * role that bypasses node access.
  *
- * @param object $node
- *   A loaded node.
- * @param string $op
- *   'update' or 'delete'.
+ * @param object|string $node
+ *   A loaded node, or the type of a new one.
  *
  * @return bool
  */
-function hosting_host_keeps($node, $op = 'update') {
-  if (!variable_get('hosting_panel_hosted', FALSE) || !is_object($node) || empty($node->nid) || empty($node->type)) {
+function hosting_host_keeps($node) {
+  if (!hosting_host_is_away()) {
     return FALSE;
   }
-  if (user_access('administer servers') || user_access($op == 'delete' ? 'delete server' : 'edit server')) {
-    return FALSE;
-  }
-  if ($node->type == 'server') {
+  $type = is_object($node) && isset($node->type) ? $node->type : $node;
+  if ($type === 'server') {
     return TRUE;
   }
+  if (!is_object($node) || empty($node->nid)) {
+    return FALSE;
+  }
   $panel = hosting_get_hostmaster_site_nid();
-  if ($node->type == 'site') {
+  if ($type === 'site') {
     return $panel && $node->nid == $panel;
   }
-  if ($node->type == 'platform') {
+  if ($type === 'platform') {
     if (isset($node->publish_path) && rtrim($node->publish_path, '/') === DRUPAL_ROOT) {
       return TRUE;
     }
@@ -264,7 +273,7 @@ function hosting_host_keeps_task($node, $task) {
   if ($task == 'verify' && is_object($node) && $node->type != 'server') {
     return FALSE;
   }
-  return hosting_host_keeps($node, $task == 'delete' ? 'delete' : 'update');
+  return hosting_host_keeps($node);
 }
 
 /**
@@ -272,11 +281,11 @@ function hosting_host_keeps_task($node, $task) {
  *
  * Two of the ways to cancel a person hide or delete every record that person
  * is the author of, sites, platforms and clients among them, and ask nothing
- * that guards such a record. A hosted panel offers them only to who may
- * administer servers; the form refuses a way it does not offer.
+ * that guards such a record. A hosted panel offers them to its host alone; the
+ * form refuses a way it does not offer.
  */
 function hosting_user_cancel_methods_alter(&$methods) {
-  if (variable_get('hosting_panel_hosted', FALSE) && !user_access('administer servers')) {
+  if (hosting_host_is_away()) {
     unset($methods['user_cancel_block_unpublish'], $methods['user_cancel_delete']);
   }
 }
@@ -1537,7 +1546,7 @@ function hosting_form_node_admin_content_alter(&$form, &$form_state) {
 function hosting_node_admin_content_validate($form, &$form_state) {
   $nids = !empty($form_state['values']['nodes']) ? array_filter($form_state['values']['nodes']) : array();
   foreach ($nids ? node_load_multiple(array_keys($nids)) : array() as $node) {
-    if (hosting_host_keeps($node, 'update') || hosting_host_keeps($node, 'delete')) {
+    if (hosting_host_keeps($node)) {
       form_set_error('nodes][' . $node->nid, hosting_host_keeps_message($node));
     }
   }
@@ -1583,7 +1592,7 @@ function hosting_node_delete_refusal($node) {
   if (empty($node->type)) {
     return FALSE;
   }
-  if (hosting_host_keeps($node, 'delete')) {
+  if (hosting_host_keeps($node)) {
     return hosting_host_keeps_message($node);
   }
   if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED')) {

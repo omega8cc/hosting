@@ -768,6 +768,10 @@ function hosting_server_view($node, $view_mode, $langcode = NULL) {
       );
 
       $service->view($node->content['info'][$name]);
+      if (hosting_host_keeps($node)) {
+        // The server's commands and its database login are for its host.
+        unset($node->content['info'][$name]['restart_cmd'], $node->content['info'][$name]['db_user'], $node->content['info'][$name]['db_passwd']);
+      }
     }
   }
 
