@@ -258,7 +258,8 @@ function hook_hosting_TASK_TYPE_task_rollback($task, $data) {
   else {
     $task->ref->no_verify = TRUE;
     $task->ref->site_status = HOSTING_SITE_DISABLED;
-    node_save($task->ref);
+    // Never node_save(): it would put back what a person has changed meanwhile.
+    hosting_task_ref_save($task);
   }
 }
 

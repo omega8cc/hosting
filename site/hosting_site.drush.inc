@@ -438,19 +438,27 @@ function hosting_site_post_hosting_backup_task($task, $data) {
 
 
 /**
- * What a person has changed on a site since its Import began, of the fields an
+ * What a person has changed on a site that is being imported, of the fields an
  * Import writes and the site's form has.
+ *
+ * Changed since the Import began, or before it while it waited: then the
+ * Verify of that save waits still, and what the site has got is newer than
+ * what the backend knows.
  */
 function hosting_site_edited_since($task) {
   $edited = array();
   $now = node_load($task->rid, NULL, TRUE);
-  if (!empty($task->ref_begun) && is_object($now)) {
-    foreach (array('client', 'aliases', 'redirection', 'http_basic_auth_username', 'http_basic_auth_password', 'http_basic_auth_message', 'http_basic_auth_whitelist') as $name) {
-      $old = isset($task->ref_begun->$name) ? $task->ref_begun->$name : NULL;
-      $new = isset($now->$name) ? $now->$name : NULL;
-      if ($new != $old) {
-        $edited[$name] = $new;
-      }
+  if (empty($task->ref_begun) || !is_object($now)) {
+    return $edited;
+  }
+  $waits = hosting_task_queued_nid($task->rid, 'verify');
+  foreach (array('client', 'aliases', 'redirection', 'http_basic_auth_username', 'http_basic_auth_password', 'http_basic_auth_message', 'http_basic_auth_whitelist') as $name) {
+    $old = isset($task->ref_begun->$name) ? $task->ref_begun->$name : NULL;
+    $new = isset($now->$name) ? $now->$name : NULL;
+    // As text: "0123" is another password than "123".
+    $same = (is_array($old) || is_array($new)) ? array_values((array) $old) === array_values((array) $new) : (string) $old === (string) $new;
+    if (!$same || ($waits && !empty($new) && $name != 'client')) {
+      $edited[$name] = $new;
     }
   }
   return $edited;
@@ -468,6 +476,7 @@ function hosting_site_post_hosting_import_task($task, $data) {
 
   // Update the site node with the database name.
   $node = node_load($site_nid, NULL, TRUE);
+  hosting_task_ref_lay($task, $node);
   if (isset($data['self']['db_name'])) {
     $node->db_name = $data['self']['db_name'];
   }
@@ -475,6 +484,7 @@ function hosting_site_post_hosting_import_task($task, $data) {
     $node->$name = $value;
   }
   node_save($node);
+  hosting_task_node_stamp($node);
   unset($transaction);
 
   $packages = $data['context']['packages'];

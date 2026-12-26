@@ -436,6 +436,41 @@ function _hosting_subdirs_is_a_subdir_site($site) {
 }
 
 /**
+ * Implements hook_post_hosting_TASK_TYPE_task().
+ *
+ * Runs before hosting_migrate's, which saves the site under its new name.
+ */
+function hosting_subdirs_post_hosting_migrate_task($task, $data) {
+  if ($task->ref->type != 'site' || !_hosting_subdirs_is_a_subdir_site($task->ref)) {
+    return;
+  }
+  $site = $task->ref;
+
+  // A Migrate that keeps the site's name (another platform or database
+  // server) keeps its subdirectory alias and redirection: only a rename's
+  // new title makes them again, at its save.
+  $new_uri = isset($task->task_args['new_uri']) ? $task->task_args['new_uri'] : $site->title;
+  if (hosting_site_get_domain($new_uri) == hosting_site_get_domain($site->title)) {
+    return;
+  }
+
+  // Clean up the automatic subdir alias and redirection, as they'll be
+  // re-generated with the new domain.
+  $site->aliases = array_values(array_diff($site->aliases, array($site->redirection)));
+  $site->redirection = FALSE;
+}
+
+/**
+ * Implements hook_hosting_TASK_TYPE_task_rollback().
+ *
+ * A Migrate that failed late can leave the site under its new name, and is
+ * then recorded as a completed one.
+ */
+function hosting_subdirs_hosting_migrate_task_rollback($task, $data) {
+  hosting_subdirs_post_hosting_migrate_task($task, $data);
+}
+
+/**
  * Implements hook_post_hosting_import_task().
  */
 function hosting_subdirs_post_hosting_import_task($task, $data) {

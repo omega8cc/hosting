@@ -84,8 +84,9 @@ function hosting_server_post_hosting_verify_task($task, $data) {
  * Implements hook_hosting_post_DELETE().
  */
 function hosting_server_post_hosting_delete_task($task, $data) {
-  // Called for the Delete of a site or platform as well, which saves itself.
-  if ($task->ref->type != 'server') {
+  // Called for the Delete of a site or platform as well, whose own hook does
+  // all of this.
+  if (in_array($task->ref->type, array('site', 'platform'))) {
     return;
   }
   $task->ref->server_status = HOSTING_SERVER_DELETED;

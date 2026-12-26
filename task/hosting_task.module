@@ -390,14 +390,45 @@ function hosting_task_ref_save($task) {
   $transaction = hosting_task_node_lock($task->ref->nid);
   $now = node_load($task->ref->nid, NULL, TRUE);
   if (is_object($now)) {
-    foreach (get_object_vars($task->ref) as $name => $value) {
-      if (!property_exists($task->ref_read, $name) || $task->ref_read->$name !== $value) {
-        $now->$name = $value;
-      }
-    }
+    hosting_task_ref_lay($task, $now);
     $task->ref = $now;
   }
   node_save($task->ref);
+  hosting_task_node_stamp($task->ref);
+  // For a hook that saves once more: what it changes from here on.
+  $task->ref_read = clone $task->ref;
+  unset($task->ref_read->no_verify);
+}
+
+/**
+ * Lay on a node what the hooks that end a task have changed on its object.
+ *
+ * A property that a hook removes is not seen: it has to be given a value.
+ */
+function hosting_task_ref_lay($task, $node) {
+  if (empty($task->ref_read)) {
+    return;
+  }
+  foreach (get_object_vars($task->ref) as $name => $value) {
+    if (!property_exists($task->ref_read, $name) || $task->ref_read->$name !== $value) {
+      $node->$name = $value;
+    }
+  }
+}
+
+/**
+ * Record that a node was changed now, not when this process began.
+ *
+ * node_save() writes the time of the request, which for a task is its start: a
+ * form opened while the task ran would then pass for a newer one, and its
+ * save would put the platform or status of before the task back.
+ */
+function hosting_task_node_stamp($node) {
+  $node->changed = time();
+  db_update('node')
+    ->fields(array('changed' => $node->changed))
+    ->condition('nid', $node->nid)
+    ->execute();
 }
 
 /**
