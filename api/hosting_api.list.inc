@@ -105,13 +105,41 @@ function hosting_api_list_tasks($request) {
   if ($state !== NULL) {
     $query->condition('t.task_status', $states[$state], 'IN');
   }
-  list($rows, $next) = hosting_api_page_by_number(hosting_api_task_columns($query), $sent);
+  $query = hosting_api_task_columns($query);
+  if (array_diff_key($sent, array('after' => 1, 'rows' => 1))) {
+    list($rows, $next) = hosting_api_page_by_number($query, $sent);
+  }
+  else {
+    $limit = hosting_api_row_limit($sent);
+    $rows = hosting_api_newest_tasks($query, $limit + 1, hosting_api_number($sent, 'after'));
+    $next = hosting_api_cut($rows, $limit);
+    $next = $next ? (string) $next->nid : NULL;
+  }
   return array(
     'tasks' => hosting_api_task_rows_facts($rows),
     'next' => $next,
     'total' => $state === NULL ? array_sum($totals) : $totals[$state],
     'totals' => $totals,
   );
+}
+
+/**
+ * The newest rows of a query that asks for every task somebody may see.
+ *
+ * Asked for the newest of all of them, the database may begin with whatever this
+ * person has a right to, the whole history of a large account. So it is asked for
+ * the latest numbers first, and goes further back only when these are too few.
+ */
+function hosting_api_newest_tasks($query, $limit, $before = NULL) {
+  $before = $before ? $before : 1 + (int) db_query('SELECT MAX(nid) FROM {node}')->fetchField();
+  $rows = array();
+  for ($span = 4000; $before > 0 && count($rows) < $limit; $span *= 5) {
+    $some = clone $query;
+    $some->condition('n.nid', $before, '<')->condition('n.nid', $before - $span, '>=');
+    $rows = array_merge($rows, $some->orderBy('n.nid', 'DESC')->range(0, $limit - count($rows))->execute()->fetchAll());
+    $before -= $span;
+  }
+  return $rows;
 }
 
 /**
@@ -374,7 +402,7 @@ function hosting_api_failures() {
   }
   foreach (array_chunk($last, 500) as $vids) {
     $rows = db_query('SELECT f.nid, f.rid, f.task_type FROM {hosting_task} f WHERE f.vid IN (:vids) AND NOT EXISTS (
-      SELECT 1 FROM {hosting_task} g INNER JOIN {node} gn ON gn.vid = g.vid
+      SELECT 1 FROM {hosting_task} g
       WHERE g.rid = f.rid AND g.vid > f.vid AND g.task_type = f.task_type
       AND (g.task_status = :success OR (g.task_status = :warning AND g.executed > 0)))', array(
         ':vids' => $vids,
@@ -478,11 +506,8 @@ function hosting_api_overview_recent() {
   $before = NULL;
   $seen = 0;
   do {
-    $query = hosting_api_task_columns(hosting_api_task_query());
-    if ($before) {
-      $query->condition('n.nid', $before, '<');
-    }
-    $rows = $query->orderBy('n.nid', 'DESC')->range(0, $seen ? 500 : 50)->execute()->fetchAll();
+    $limit = $seen ? 500 : 50;
+    $rows = hosting_api_newest_tasks(hosting_api_task_columns(hosting_api_task_query()), $limit, $before);
     foreach ($rows as $row) {
       $before = $row->nid;
       $seen++;
@@ -501,7 +526,7 @@ function hosting_api_overview_recent() {
         $groups[$last]['row'] = $row;
       }
     }
-  } while ($rows && $seen < HOSTING_API_LOOK_BACK);
+  } while (count($rows) === $limit && $seen < HOSTING_API_LOOK_BACK);
 
   $rows = array();
   foreach ($groups as $group) {
