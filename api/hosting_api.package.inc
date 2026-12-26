@@ -124,12 +124,15 @@ function hosting_api_package_users($platform, $rows) {
  */
 function hosting_api_package_compare($request) {
   $site = hosting_api_node($request['args'][0], 'site');
-  $platform = hosting_api_node($request['args'][1], 'platform');
-  $instance = hosting_migrate_profile_instance($site, $platform->nid);
-  if (!$instance) {
-    hosting_api_refuse('not_found', 'This platform does not have the install profile of the site.');
-  }
-  if (!hosting_migrate_comparison_access($site, $instance->iid)) {
+  $platform = node_load($request['args'][1]);
+  $instance = $platform && $platform->type === 'platform' ? hosting_migrate_profile_instance($site, $platform->nid) : NULL;
+  if (!$instance || !hosting_migrate_comparison_access($site, $instance->iid)) {
+    // Who may take the site there need not see the page of the platform; to
+    // whoever may do neither there is no such platform.
+    hosting_api_node($request['args'][1], 'platform');
+    if (!$instance) {
+      hosting_api_refuse('not_found', 'This platform does not have the install profile of the site.');
+    }
     hosting_api_refuse('not_allowed');
   }
   $words = array('same' => 'same', 'upgrade' => 'newer', 'missing' => 'missing', 'downgrade' => 'older');
