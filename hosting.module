@@ -268,6 +268,20 @@ function hosting_host_keeps_task($node, $task) {
 }
 
 /**
+ * Implements hook_user_cancel_methods_alter().
+ *
+ * Two of the ways to cancel a person hide or delete every record that person
+ * is the author of, sites, platforms and clients among them, and ask nothing
+ * that guards such a record. A hosted panel offers them only to who may
+ * administer servers; the form refuses a way it does not offer.
+ */
+function hosting_user_cancel_methods_alter(&$methods) {
+  if (variable_get('hosting_panel_hosted', FALSE) && !user_access('administer servers')) {
+    unset($methods['user_cancel_block_unpublish'], $methods['user_cancel_delete']);
+  }
+}
+
+/**
  * What a person reads who may not change such a node.
  */
 function hosting_host_keeps_message($node) {
