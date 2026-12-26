@@ -391,7 +391,9 @@ function hosting_client_form(&$node, &$form_state) {
  */
 function theme_hosting_client_form($variables) {
   $form = $variables['form'];
-  foreach (element_children($form['name'], FALSE) as $user) {
+  $rows = array();
+  // A client nobody belongs to has no names, and can be given one here.
+  foreach (isset($form['name']) ? element_children($form['name'], FALSE) : array() as $user) {
     $row = array();
     // @todo: Figure out why drupal_render isn't working here.
     //$row['data'][] = drupal_render($form['name'][$user]);
