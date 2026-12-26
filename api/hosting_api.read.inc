@@ -47,9 +47,20 @@ function hosting_api_read_status($request) {
 /**
  * GET sites/<nid>: one site with its last tasks and backups, and what this
  * person may change of it.
+ *
+ * "with=actions" adds what GET sites/<nid>/tasks/available gives.
  */
 function hosting_api_read_site($request) {
-  return array('site' => hosting_api_site_facts(hosting_api_node($request['args'][0], 'site')));
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+  $site = hosting_api_node($request['args'][0], 'site');
+  $with = hosting_api_word($request['query'], 'with', array('actions'));
+  $data = array('site' => hosting_api_site_facts($site));
+  if ($with) {
+    $actions = hosting_api_task_available(array('query' => array()) + $request);
+    unset($actions['site']);
+    $data['actions'] = $actions;
+  }
+  return $data;
 }
 
 /**
@@ -81,6 +92,8 @@ function hosting_api_site_facts($site) {
     'created' => (int) $site->created,
     'verified' => hosting_api_time($site->verified),
   );
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+  $data += hosting_api_site_more($site);
   // Whether POST login-link would give one to this person.
   module_load_include('inc', 'hosting_api', 'hosting_api.task');
   $data['login_link'] = hosting_api_task_is_open($site, 'login-reset') && !hosting_task_outstanding($site->nid, 'login-reset') && hosting_api_task_login_kept($site);

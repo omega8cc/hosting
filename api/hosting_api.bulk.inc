@@ -127,7 +127,7 @@ function hosting_api_bulk_sites($request) {
  *   queued can have changed the list already.
  */
 function hosting_api_bulk_listed($filters, $expect) {
-  $known = array('name', 'state', 'kind', 'client', 'platform');
+  $known = array('name', 'state', 'kind', 'client', 'platform', 'profile');
   $names = array();
   $sent = array();
   foreach ($filters as $name => $value) {
@@ -141,7 +141,7 @@ function hosting_api_bulk_listed($filters, $expect) {
   }
   hosting_api_check_names($names, array());
   $query = hosting_api_sites_query($sent);
-  $state = hosting_api_word($sent, 'state', array('attention', 'running', 'failed', 'disabled'));
+  $state = hosting_api_word($sent, 'state', array('attention', 'running', 'failed', 'disabled', 'newer'));
   if ($state !== NULL) {
     hosting_api_sites_in_state($query, $state);
   }

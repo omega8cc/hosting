@@ -96,6 +96,7 @@ function hosting_api_parts() {
     'find',
     'any_task',
     'bulk',
+    'site_rest',
     'clients',
     'people',
     'second_step',
@@ -128,6 +129,7 @@ function hosting_api_routes() {
   $site = array(
     'title', 'client', 'profile', 'platform', 'language', 'db_server',
     'aliases', 'redirection', 'cron_interval', 'basic_auth', 'ssl', 'git',
+    'civicrm',
   );
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
@@ -136,11 +138,14 @@ function hosting_api_routes() {
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
     'GET overview' => array('file' => 'list', 'callback' => 'hosting_api_overview'),
     'GET find' => array('file' => 'list', 'callback' => 'hosting_api_find', 'query' => array('name')),
-    'GET sites' => array('file' => 'list', 'callback' => 'hosting_api_list_sites', 'query' => array('name', 'state', 'kind', 'client', 'platform', 'order', 'after', 'rows')),
+    'GET sites' => array('file' => 'list', 'callback' => 'hosting_api_list_sites', 'query' => array('name', 'state', 'kind', 'client', 'platform', 'profile', 'order', 'after', 'rows')),
     'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'account'),
     'POST sites/tasks' => array('file' => 'bulk', 'callback' => 'hosting_api_bulk_sites', 'body' => array('type', 'sites', 'all', 'expect', 'confirm', 'next'), 'write' => 'account'),
-    'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site'),
+    'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site', 'query' => array('with')),
     'POST sites/%' => array('file' => 'site', 'callback' => 'hosting_api_site_edit', 'body' => array_merge(array('revision'), $site), 'write' => 'site'),
+    'GET sites/%/civicrm-key' => array('file' => 'facts', 'callback' => 'hosting_api_read_civicrm_key'),
+    'GET sites/%/webhook' => array('file' => 'facts', 'callback' => 'hosting_api_read_webhook'),
+    'POST sites/%/remove-record' => array('file' => 'facts', 'callback' => 'hosting_api_remove_record', 'body' => array('confirm'), 'write' => 'site'),
     'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after', 'rows')),
     'POST sites/%/backups/%/export' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export', 'write' => 'site'),
     'POST sites/%/backups/%/export/remove' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export_remove', 'write' => 'site'),

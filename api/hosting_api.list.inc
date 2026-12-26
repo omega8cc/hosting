@@ -29,8 +29,8 @@ function hosting_api_list_sites($request) {
     hosting_api_refuse('not_allowed');
   }
   $sent = $request['query'];
-  $state = hosting_api_word($sent, 'state', array('attention', 'running', 'failed', 'disabled'));
-  $by_name = hosting_api_word($sent, 'order', array('newest', 'name')) === 'name';
+  $state = hosting_api_word($sent, 'state', array('attention', 'running', 'failed', 'disabled', 'newer'));
+  $order = hosting_api_word($sent, 'order', array('newest', 'name', 'state'));
   $query = hosting_api_sites_query($sent);
   $totals = array('all' => hosting_api_count($query));
   foreach (array('running', 'failed', 'disabled') as $word) {
@@ -44,7 +44,12 @@ function hosting_api_list_sites($request) {
 
   $query->fields('n', array('nid', 'vid', 'title', 'created'))
     ->fields('s', array('client', 'platform', 'profile', 'status', 'verified'));
-  list($rows, $next) = $by_name ? hosting_api_page_by_name($query, $sent, 'n.title', 'n.nid') : hosting_api_page_by_number($query, $sent);
+  if ($order === 'name') {
+    list($rows, $next) = hosting_api_page_by_name($query, $sent, 'n.title', 'n.nid');
+  }
+  else {
+    list($rows, $next) = $order === 'state' ? hosting_api_page_by_state($query, $sent) : hosting_api_page_by_number($query, $sent);
+  }
   return array('sites' => hosting_api_site_rows($rows), 'next' => $next, 'total' => $total, 'totals' => $totals);
 }
 
@@ -193,11 +198,13 @@ function hosting_api_overview($request) {
   foreach (array('running' => HOSTING_TASK_PROCESSING, 'waiting' => HOSTING_TASK_QUEUED) as $word => $status) {
     $counts[$word] = $tasks ? hosting_api_count(hosting_api_task_query()->condition('t.task_status', $status)) : NULL;
   }
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
   return array(
     'counts' => $counts,
-    'attention' => $sites && $tasks ? hosting_api_overview_failed() : array(),
+    'attention' => array_merge($sites && $tasks ? hosting_api_overview_failed() : array(), $sites ? hosting_api_overview_newer() : array()),
     'recent' => $tasks ? hosting_api_overview_recent() : array(),
     'last_backup' => $sites ? hosting_api_overview_last_backup() : NULL,
+    'usage' => hosting_api_overview_usage(),
   );
 }
 
@@ -268,7 +275,7 @@ function hosting_api_sites_query($sent = array()) {
     ->condition('n.status', NODE_PUBLISHED)
     ->condition('s.status', HOSTING_SITE_DELETED, '<>')
     ->addTag('node_access');
-  foreach (array('client', 'platform') as $name) {
+  foreach (array('client', 'platform', 'profile') as $name) {
     $nid = hosting_api_number($sent, $name);
     if ($nid) {
       $query->condition('s.' . $name, $nid);
@@ -303,6 +310,10 @@ function hosting_api_sites_query($sent = array()) {
 function hosting_api_sites_in_state($query, $state) {
   if ($state === 'disabled') {
     return $query->condition('s.status', HOSTING_SITE_DISABLED);
+  }
+  if ($state === 'newer') {
+    module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+    return hosting_api_sites_newer($query);
   }
   $any = db_or();
   if ($state !== 'failed') {
@@ -368,6 +379,7 @@ function hosting_api_site_rows($rows) {
   }
   $tasks = user_access('access task logs') ? hosting_api_last_tasks($nids) : array();
   $failures = hosting_api_failures();
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
   $sites = array();
   foreach ($rows as $row) {
     $sites[] = array(
@@ -384,6 +396,8 @@ function hosting_api_site_rows($rows) {
       'verified' => hosting_api_time($row->verified),
       'task' => isset($tasks[$row->nid]) ? $tasks[$row->nid] : NULL,
       'failed' => isset($failures[$row->nid]) ? hosting_api_failed_task(reset($failures[$row->nid])) : NULL,
+      'newer' => hosting_api_site_newer($row->nid, $row->status, $row->platform, $row->profile),
+      'leftover' => hosting_site_is_leftover($row->nid),
     );
   }
   return $sites;
@@ -620,6 +634,27 @@ function hosting_api_page_by_number($query, $sent) {
   $rows = $query->orderBy('n.nid', 'DESC')->range(0, $limit + 1)->execute()->fetchAll();
   $next = hosting_api_cut($rows, $limit);
   return array($rows, $next ? (string) $next->nid : NULL);
+}
+
+/**
+ * Reads one page of the sites as the panel's own list has them: the enabled
+ * ones first, each kind by name.
+ */
+function hosting_api_page_by_state($query, $sent) {
+  $limit = hosting_api_row_limit($sent);
+  if (isset($sent['after'])) {
+    $mark = array();
+    if (!preg_match('/^(-?[0-9])\.([1-9][0-9]{0,9})-(.{0,255})$/Dsu', $sent['after'], $mark)) {
+      hosting_api_refuse('bad_request', 'The field after takes the value of "next" from the answer before.');
+    }
+    $query->condition(db_or()
+      ->condition('s.status', $mark[1], '<')
+      ->condition(db_and()->condition('s.status', $mark[1])->condition('n.title', $mark[3], '>'))
+      ->condition(db_and()->condition('s.status', $mark[1])->condition('n.title', $mark[3])->condition('n.nid', $mark[2], '>')));
+  }
+  $rows = $query->orderBy('s.status', 'DESC')->orderBy('n.title')->orderBy('n.nid')->range(0, $limit + 1)->execute()->fetchAll();
+  $next = hosting_api_cut($rows, $limit);
+  return array($rows, $next ? (int) $next->status . '.' . $next->nid . '-' . hosting_api_text($next->title) : NULL);
 }
 
 /**

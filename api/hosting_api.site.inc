@@ -42,6 +42,12 @@ function hosting_api_site_fields() {
     'git.repository' => array('git][repo_url', 'text'),
     'git.reference' => array('git][git_ref', 'text'),
     'git.pull' => array('git][pull_method', array('disabled' => 0, 'queue' => 1, 'webhook' => 2, 'manual' => 3)),
+    // Once done it is not taken back: this is only ever TRUE.
+    'git.close_old_webhook' => array('git][pull_old_end', 'yes'),
+    // NULL for what the panel has as the usual, 0 for never.
+    'civicrm.every' => array('civicrm_cron_interval', 'number', '0', array(0 => '-1')),
+    // NULL for a new one.
+    'civicrm.key' => array('civicrm_sitekey', 'text', ''),
   );
 }
 
@@ -239,14 +245,18 @@ function hosting_api_site_sent($body) {
       $right = is_int($value) && $value >= 0;
       $say = 'This has to be a number.';
     }
+    elseif ($kind === 'yes') {
+      $right = $value === TRUE;
+      $say = 'This can only be true.';
+    }
     elseif ($kind === 'list') {
       // An empty text is no name, as on the form; "0" would be lost there.
       $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_string') === $value && !in_array('0', $value, TRUE);
       $say = 'This has to be a list of names.';
     }
     else {
-      $right = is_string($value);
-      $say = 'This has to be a text.';
+      $right = is_string($value) && ($name !== 'civicrm.key' || trim($value) !== '');
+      $say = $name === 'civicrm.key' ? 'This has to be a text, or null for a new key.' : 'This has to be a text.';
     }
     if (!$right) {
       $wrong[$name] = $say;
@@ -274,8 +284,11 @@ function hosting_api_site_values($sent, $site = NULL) {
     elseif ($name === 'client') {
       $value = hosting_api_site_client_value($value, $site);
     }
+    elseif (is_int($value) && isset($known[$name][3][$value])) {
+      $value = $known[$name][3][$value];
+    }
     // A browser sends texts, and Drupal takes the number 0 for nothing chosen.
-    drupal_array_set_nested_value($values, explode('][', $known[$name][0]), is_int($value) ? (string) $value : $value);
+    drupal_array_set_nested_value($values, explode('][', $known[$name][0]), is_int($value) || $value === TRUE ? (string) $value : $value);
   }
   return $values;
 }
@@ -520,7 +533,7 @@ function hosting_api_site_form_controls($node, $values) {
     foreach (element_children($element) as $key) {
       $child = $element[$key];
       $shut = (isset($child['#access']) && !$child['#access']) || !empty($child['#disabled']);
-      if (!$shut && isset($child['#type']) && in_array($child['#type'], array('textfield', 'select', 'radios'))) {
+      if (!$shut && isset($child['#type']) && in_array($child['#type'], array('textfield', 'select', 'radios', 'checkbox'))) {
         $controls[implode('][', $child['#parents'])] = $child;
       }
       elseif (!$shut) {
@@ -550,6 +563,12 @@ function hosting_api_site_offer($controls) {
       if (isset($field[2]) && (string) $value === $field[2]) {
         return NULL;
       }
+      if (isset($field[3]) && in_array((string) $value, $field[3], TRUE)) {
+        return array_search((string) $value, $field[3], TRUE);
+      }
+      if ($field[1] === 'yes') {
+        return (bool) $value;
+      }
       return $words ? (isset($words[$value]) ? $words[$value] : NULL) : ($numbers ? (int) $value : hosting_api_text($value));
     };
     $value = $controls[$control]['#value'];
@@ -570,14 +589,24 @@ function hosting_api_site_offer($controls) {
   if (isset($offer['git.repository'])) {
     // An address with a login in it is not given, only that there is one.
     $address = (string) $offer['git.repository']['value'];
-    $plain = strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address);
-    $offer['git.repository'] = array('value' => $address !== '' && $plain ? $address : NULL, 'is_set' => $address !== '');
+    $offer['git.repository'] = array('value' => $address !== '' ? hosting_api_git_address($address) : NULL, 'is_set' => $address !== '');
+  }
+  if (isset($offer['civicrm.key'])) {
+    $offer['civicrm.key'] = array('value' => NULL, 'is_set' => $offer['civicrm.key']['value'] !== NULL);
   }
   if (isset($offer['basic_auth.password'])) {
     // Whether there is one, never which.
     $offer['basic_auth.password'] = array('value' => NULL, 'is_set' => $offer['basic_auth.password']['value'] !== NULL);
   }
   return $offer;
+}
+
+/**
+ * The address of a repository, or NULL when there is a login in it.
+ */
+function hosting_api_git_address($address) {
+  $plain = strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address);
+  return $plain ? $address : NULL;
 }
 
 /**
@@ -639,6 +668,12 @@ function hosting_api_site_revision($site, $aliases = NULL, $branch = NULL) {
   }
   foreach (array_merge(array('repo_url', 'pull_method'), $branch ? array('git_ref') : array()) as $name) {
     $state[$name] = empty($site->git[$name]) ? '' : (string) $site->git[$name];
+  }
+  if (isset($site->civicrm_version)) {
+    // Only here, so that the marks of all other sites stay what they were.
+    foreach (array('civicrm_cron_interval', 'civicrm_sitekey') as $name) {
+      $state[$name] = empty($site->$name) ? '' : (string) $site->$name;
+    }
   }
   // With a key the caller does not have: a password is among them.
   return substr(hash_hmac('sha256', json_encode($state), drupal_get_private_key()), 0, 32);
