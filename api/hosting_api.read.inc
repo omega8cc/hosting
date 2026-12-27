@@ -29,8 +29,6 @@ define('HOSTING_API_LOG_LINES', 500);
 function hosting_api_read_status($request) {
   $why = hosting_api_write_refusal();
   $last = hosting_queue_last_run('dispatch');
-  $queues = hosting_get_queues();
-  $queue = !empty($queues['tasks']['enabled']) && !empty($queues['tasks']['frequency']) ? $queues['tasks'] : NULL;
   return array(
     'version' => HOSTING_API_VERSION,
     'has' => hosting_api_parts(),
@@ -38,9 +36,10 @@ function hosting_api_read_status($request) {
     // The same word a refused change would carry.
     'why_not' => $why === '' ? NULL : $why,
     'queue_last_run' => $last ? (int) $last : NULL,
-    // About when a task that waits is taken, and every how many seconds.
-    'queue_next_run' => $queue ? (int) _hosting_queue_next_run($queue) : NULL,
-    'queue_every' => $queue ? (int) $queue['frequency'] : NULL,
+    // Whether a task that waits is taken at all. When is for the server to say:
+    // it runs the queue at a pace of its own. Read from the two switches alone,
+    // to ask for the queues counts what is in each of them.
+    'queue_on' => variable_get('hosting_dispatch_enabled', FALSE) && variable_get('hosting_queue_tasks_enabled', TRUE),
   );
 }
 
