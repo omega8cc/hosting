@@ -231,7 +231,7 @@ function hosting_api_schema() {
         'default' => 0,
       ),
       'took' => array(
-        'description' => 'How long the judgement took, in milliseconds.',
+        'description' => 'How long the judgement took, in milliseconds, 0 for one that has not ended.',
         'type' => 'int',
         'unsigned' => TRUE,
         'not null' => TRUE,

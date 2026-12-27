@@ -47,13 +47,14 @@ function hosting_api_newer_due() {
   if (!$last) {
     return TRUE;
   }
-  $pause = min(HOSTING_API_NEWER_LATE, max(HOSTING_API_NEWER_SOON, HOSTING_API_NEWER_PAUSE * $last->took / 1000));
+  // One without a time broke off, and is not begun again at once.
+  $pause = $last->took ? min(HOSTING_API_NEWER_LATE, max(HOSTING_API_NEWER_SOON, HOSTING_API_NEWER_PAUSE * $last->took / 1000)) : HOSTING_API_NEWER_LATE;
   if (time() - $last->created < $pause) {
     return FALSE;
   }
   $since = db_query('SELECT MIN(created) FROM {hosting_api_newer_event} WHERE nid <> 0')->fetchField();
   if (!$since) {
-    $since = hosting_api_newer_unheard($last->created);
+    $since = $last->took ? hosting_api_newer_unheard($last->created) : $last->created;
   }
   if (!$since) {
     // The lists that allow and forbid upgrades are files, changed by hand.
@@ -115,11 +116,21 @@ function hosting_api_newer_refresh() {
     return FALSE;
   }
   // What changes from here on is for the next one.
-  $seen = db_query('SELECT id FROM {hosting_api_newer_event}')->fetchCol();
-  // One that breaks off is taken for a long one, and not begun again at once.
-  $row = db_insert('hosting_api_newer_event')
-    ->fields(array('nid' => 0, 'created' => time(), 'took' => 1000 * HOSTING_API_NEWER_LATE / HOSTING_API_NEWER_PAUSE))
-    ->execute();
+  $seen = array();
+  $noted = array();
+  $twice = array();
+  foreach (db_query('SELECT id, nid, took FROM {hosting_api_newer_event} ORDER BY id') as $event) {
+    $seen[] = $event->id;
+    // Of what has changed twice the first row does, and none is kept of a
+    // judgement that broke off: else the table grows while none ends.
+    if ($event->nid ? isset($noted[$event->nid]) : !$event->took) {
+      $twice[] = $event->id;
+    }
+    $noted[$event->nid] = TRUE;
+  }
+  hosting_api_newer_seen($twice);
+  // How long it took is written when it has ended.
+  $row = db_insert('hosting_api_newer_event')->fields(array('nid' => 0, 'created' => time(), 'took' => 0))->execute();
   $start = microtime(TRUE);
   $user = $GLOBALS['user'];
   $saving = drupal_save_session(FALSE);
@@ -130,14 +141,21 @@ function hosting_api_newer_refresh() {
   drupal_save_session($saving);
   hosting_api_newer_keep($rows);
   db_update('hosting_api_newer_event')
-    ->fields(array('took' => (int) (1000 * (microtime(TRUE) - $start))))
+    ->fields(array('took' => max(1, (int) (1000 * (microtime(TRUE) - $start)))))
     ->condition('id', $row)
     ->execute();
-  foreach (array_chunk($seen, 1000) as $some) {
-    db_delete('hosting_api_newer_event')->condition('id', $some, 'IN')->execute();
-  }
+  hosting_api_newer_seen($seen);
   lock_release('hosting_api_newer');
   return TRUE;
+}
+
+/**
+ * Takes away the notes that are seen to.
+ */
+function hosting_api_newer_seen($ids) {
+  foreach (array_chunk($ids, 1000) as $some) {
+    db_delete('hosting_api_newer_event')->condition('id', $some, 'IN')->execute();
+  }
 }
 
 /**
@@ -320,12 +338,11 @@ function hosting_api_newer_keep($rows) {
 }
 
 /**
- * Forgets a judgement that nobody has renewed for days: the queue is off. What
- * has changed is not noted any longer either, and with the queue on again all
- * is judged, as at first.
+ * Forgets a judgement that none has renewed for days: the queue is off, or each
+ * one breaks off. The notes go as well, and all is judged, as at first.
  */
 function hosting_api_newer_forget() {
-  $last = db_query('SELECT MAX(created) FROM {hosting_api_newer_event} WHERE nid = 0')->fetchField();
+  $last = db_query('SELECT MAX(created) FROM {hosting_api_newer_event} WHERE nid = 0 AND took > 0')->fetchField();
   $first = $last ? $last : db_query('SELECT MIN(created) FROM {hosting_api_newer_event}')->fetchField();
   if ($first && time() - $first > HOSTING_API_NEWER_OLD) {
     db_delete('hosting_api_newer')->execute();
