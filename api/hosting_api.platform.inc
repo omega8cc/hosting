@@ -691,10 +691,6 @@ function hosting_api_platform_deletable($platform) {
   if ($why === NULL || hosting_api_is_panel_platform($platform)) {
     return NULL;
   }
-  if ($why === '' && db_query('SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.platform = :nid AND s.status <> :deleted', array(':nid' => $platform->nid, ':deleted' => HOSTING_SITE_DELETED))->fetchField()) {
-    // The panel queues it all the same, and the task ends with that.
-    $why = 'There are sites on it. Move or delete them first.';
-  }
   return array('open' => $why === '', 'why' => $why === '' ? NULL : $why);
 }
 

@@ -215,7 +215,7 @@ function hosting_api_task_closed($node, $type) {
     if (hosting_api_task_is_on_backups_page($node, $type) && hosting_api_backup_task($node->nid)) {
       return 'A task for the backups of this site has not ended yet.';
     }
-    return '';
+    return hosting_api_task_kept_by_sites($node, $type);
   }
   if (hosting_task_outstanding($node->nid, 'delete')) {
     // The panel closes everything then: all else is over unless that Delete,
@@ -242,6 +242,19 @@ function hosting_api_task_closed($node, $type) {
   $open = hosting_api_task_is_open($enabled, $type);
   drupal_static_reset('hosting_tasks_extra_drupal_upgrade_targets');
   return $open ? $words[$node->site_status] : NULL;
+}
+
+/**
+ * Why a platform is not deleted while sites are on it, or ''.
+ *
+ * The panel queues that Delete all the same, and it ends with an error.
+ */
+function hosting_api_task_kept_by_sites($node, $type) {
+  if ($node->type !== 'platform' || $type !== 'delete') {
+    return '';
+  }
+  $site = db_query_range('SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.platform = :nid AND s.status <> :deleted', 0, 1, array(':nid' => $node->nid, ':deleted' => HOSTING_SITE_DELETED))->fetchField();
+  return $site ? 'There are sites on it. Move or delete them first.' : '';
 }
 
 /**
@@ -335,6 +348,10 @@ function hosting_api_task_queue($request) {
   if (!hosting_api_task_is_open($node, $type)) {
     hosting_api_refuse('not_allowed', 'This task cannot be started now, or not by you.');
   }
+  $kept = hosting_api_task_kept_by_sites($node, $type);
+  if ($kept !== '') {
+    hosting_api_refuse('not_allowed', $kept);
+  }
   $sent = hosting_api_task_sent(isset($request['body']['arguments']) ? $request['body']['arguments'] : array(), $types[$type]);
   hosting_api_task_check_confirm($node, $type, $sent, $request['body']);
 
@@ -417,6 +434,10 @@ function hosting_api_task_retry($request) {
     if (!$open || isset($panels[$target])) {
       hosting_api_refuse('not_allowed', 'The platform this task was for is not open to this site and to you now. Start a new one.');
     }
+  }
+  $kept = hosting_api_task_kept_by_sites($object, $task->task_type);
+  if ($kept !== '') {
+    hosting_api_refuse('not_allowed', $kept);
   }
   hosting_api_task_check_confirm($object, $task->task_type, $task->task_args, $request['body']);
   // One that was asked nothing is folded into the same one that waits, any other
