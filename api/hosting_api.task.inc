@@ -250,8 +250,10 @@ function hosting_api_task_closed($node, $type) {
  */
 function hosting_api_task_may($node, $type) {
   $known = hosting_available_tasks($node->type);
+  // Some types have one for sites and another one for platforms.
+  $permission = _hosting_task_create_permission($type, $node->type);
   return isset($known[$type]) && empty($known[$type]['hidden'])
-    && user_access('create ' . $type . ' task')
+    && $permission !== NULL && user_access($permission)
     && node_access($node->type === 'platform' ? 'update' : 'view', $node)
     && ($type === 'verify' || !hosting_api_task_is_panels_own($node));
 }
