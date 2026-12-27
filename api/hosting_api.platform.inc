@@ -879,13 +879,14 @@ function hosting_api_platform_successors() {
   if (count($rows) < 2) {
     return array();
   }
-  $sum = md5(serialize($rows));
+  // One whose release is not known is neither older nor newer.
+  $releases = preg_grep('/^[0-9]/', hosting_api_platform_releases(array_keys($rows)));
+  // What a Verify finds comes with the time of it.
+  $sum = md5(serialize(array($rows, $releases)));
   $kept = cache_get('hosting_api:successors');
   if ($kept && $kept->data['sum'] === $sum) {
     return $kept->data['all'];
   }
-  // One whose release is not known is neither older nor newer.
-  $releases = preg_grep('/^[0-9]/', hosting_api_platform_releases(array_keys($rows)));
   $panels = hosting_api_platform_panels();
   $better = array();
   foreach ($releases as $nid => $release) {
