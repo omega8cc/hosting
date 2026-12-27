@@ -9,6 +9,7 @@ module_load_include('inc', 'hosting_api', 'hosting_api.client');
 module_load_include('inc', 'hosting_api', 'hosting_api.list');
 module_load_include('inc', 'hosting_api', 'hosting_api.site');
 module_load_include('inc', 'hosting_api', 'hosting_api.task');
+module_load_include('inc', 'hosting_api', 'hosting_api.static');
 
 /**
  * The rest of what the interface says of a site to a person who sees it.
@@ -35,6 +36,7 @@ function hosting_api_site_more($site) {
     'updates' => $updates === '' ? NULL : $updates,
     'newer' => hosting_api_site_newer($site->nid, $site->site_status, $site->platform, $site->profile),
     'leftover' => hosting_site_is_leftover($site->nid),
+    'static_copy' => hosting_api_static_facts($site),
     'remove_record' => $removable,
   );
 }
@@ -156,9 +158,16 @@ function hosting_api_read_webhook($request) {
   if (!isset($controls['git][pull_url'])) {
     hosting_api_refuse('not_found');
   }
-  $record = _hosting_git_pull_record($site->nid);
+  return hosting_api_webhook($site->nid, $controls['git][pull_url']['#value']);
+}
+
+/**
+ * What is said of the webhook of a site or platform.
+ */
+function hosting_api_webhook($nid, $address) {
+  $record = _hosting_git_pull_record($nid);
   return array(
-    'address' => $controls['git][pull_url']['#value'],
+    'address' => $address,
     'last_call' => $record && $record->last_call ? hosting_api_form_words(_hosting_git_pull_last_call_text($record)) : NULL,
     'old_address_open' => $record && $record->old_address,
   );
@@ -207,72 +216,24 @@ function hosting_api_site_newer($nid, $status, $platform, $profile) {
 }
 
 /**
- * The newest release that stands ready for the sites of each platform.
+ * The newer release that stands ready for the sites of each platform.
  *
- * Judged once for all sites that have a platform and a profile in common: the
- * same system in a higher release, on another platform that is open to this
- * person and has the profile.
+ * As the list of platforms says it, for those of one profile together.
  *
  * @return array
  *   Releases, keyed by platform and by profile.
  */
 function hosting_api_newer_releases() {
-  $newer = &drupal_static(__FUNCTION__);
-  if ($newer !== NULL) {
-    return $newer;
-  }
+  module_load_include('inc', 'hosting_api', 'hosting_api.platform');
   $newer = array();
-  $platforms = db_query("SELECT p.nid, k.short_name, i.version FROM {hosting_platform} p
-    INNER JOIN {node} n ON n.vid = p.vid
-    INNER JOIN {hosting_package_instance} i ON i.rid = p.nid AND i.platform IN (0, p.nid)
-    INNER JOIN {hosting_package} k ON k.nid = i.package_id
-    WHERE k.package_type = 'platform' AND i.version <> '' AND p.status <> :deleted", array(':deleted' => HOSTING_PLATFORM_DELETED))->fetchAllAssoc('nid');
-  // One whose release is not known is neither older nor newer.
-  $platforms = array_filter($platforms, function ($platform) {
-    return preg_match('/^[0-9]/', $platform->version);
-  });
-  if (!$platforms) {
-    return $newer;
-  }
-  module_load_include('inc', 'hosting_site', 'hosting_site.form');
-  $open = hosting_site_open_platforms(array_keys($platforms), user_load($GLOBALS['user']->uid));
-  if (!$open) {
-    return $newer;
-  }
-  $ready = array();
-  foreach (db_query("SELECT DISTINCT i.rid, i.package_id FROM {hosting_package_instance} i
-    INNER JOIN {hosting_package} k ON k.nid = i.package_id
-    WHERE k.package_type = 'profile' AND k.short_name <> 'hostmaster' AND i.rid IN (:open) AND i.platform IN (0, i.rid)", array(':open' => $open)) as $row) {
-    $ready[$row->package_id][] = $row->rid;
-  }
-  foreach (db_query('SELECT DISTINCT s.platform, s.profile FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status = :enabled', array(':enabled' => HOSTING_SITE_ENABLED)) as $pair) {
-    if (!isset($platforms[$pair->platform]) || !isset($ready[$pair->profile])) {
-      continue;
-    }
-    $here = $platforms[$pair->platform];
-    $best = $here->version;
-    foreach ($ready[$pair->profile] as $nid) {
-      $there = $platforms[$nid];
-      if ($there->short_name === $here->short_name && version_compare($there->version, $best, '>') && hosting_api_release_follows($here->short_name, $here->version, $there->version)) {
-        $best = $there->version;
-      }
-    }
-    if ($best !== $here->version) {
-      $newer[$pair->platform][$pair->profile] = hosting_api_text($best);
+  foreach (hosting_api_platform_newer() as $platform => $facts) {
+    foreach ($facts['sites'] as $profile => $release) {
+      $newer[$platform][$profile] = hosting_api_text($release);
     }
   }
   return $newer;
 }
 
-/**
- * Whether a site can go from one release of a system to another one.
- *
- * A Drupal site up to 7 moves within its major version alone; from 8 on an
- * update leads to the next ones.
- */
-function hosting_api_release_follows($system, $from, $to) {
-  return $system !== 'drupal' || (int) $from >= 8 || (int) $from === (int) $to;
-}
 
 /**
  * Leaves in a query of sites those that could go to a newer release.

@@ -295,7 +295,12 @@ function hosting_api_site_addresses($rows) {
  */
 function hosting_api_site_tasks($site) {
   if (user_access('access task logs')) {
-    return array_map('hosting_api_task_facts', hosting_api_task_rows($site->nid, 10, NULL));
+    $rows = hosting_api_task_rows($site->nid, 10, NULL);
+    // Those of a platform that is open to all belong to the host alone, and its
+    // page tells everybody how they ended.
+    if ($rows || $site->type !== 'platform') {
+      return array_map('hosting_api_task_facts', $rows);
+    }
   }
   $tasks = array();
   foreach (hosting_task_fetch_tasks($site->nid) as $type => $info) {

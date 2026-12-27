@@ -102,6 +102,8 @@ function hosting_api_parts() {
     'second_step',
     'platforms',
     'packages',
+    'whole_platform',
+    'static_copies',
   );
 }
 
@@ -136,7 +138,7 @@ function hosting_api_routes() {
   // What a platform has: the fields of every way to build one.
   $platform = array(
     'name', 'path', 'web_server', 'built', 'makefile', 'makefile_working_copy',
-    'managed_repository', 'managed_docroot', 'managed_reference', 'managed_pull',
+    'managed_repository', 'managed_docroot', 'managed_reference', 'managed_pull', 'managed_close_old_webhook',
     'git_repository', 'git_reference', 'git_docroot',
     'composer_project', 'composer_version', 'composer_docroot',
     'composer_git_repository', 'composer_git_reference', 'composer_git_docroot',
@@ -191,6 +193,7 @@ function hosting_api_routes() {
     'POST platforms/tasks' => array('file' => 'platform', 'callback' => 'hosting_api_platform_bulk', 'body' => array('type', 'platforms', 'all', 'expect', 'confirm', 'next'), 'write' => 'account'),
     'GET platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_read', 'query' => array('with')),
     'POST platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_edit', 'body' => array_merge(array('revision'), $platform), 'write' => 'platform'),
+    'GET platforms/%/webhook' => array('file' => 'platform', 'callback' => 'hosting_api_platform_webhook'),
     'POST platforms/%/remove-record' => array('file' => 'platform', 'callback' => 'hosting_api_platform_remove_record', 'body' => array('confirm'), 'write' => 'platform'),
     'GET options/platform' => array('file' => 'platform', 'callback' => 'hosting_api_platform_options'),
     // A whole platform at once.

@@ -127,6 +127,24 @@ function hosting_api_platform_edit($request) {
 }
 
 /**
+ * GET platforms/<nid>/webhook: the address a Git service calls after a push.
+ *
+ * For who may change the platform, as its form shows it.
+ */
+function hosting_api_platform_webhook($request) {
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+  $platform = hosting_api_node($request['args'][0], 'platform');
+  if (hosting_api_is_panel_platform($platform) || !hosting_api_page_is_open('node/' . $platform->nid . '/edit')) {
+    hosting_api_refuse('not_allowed');
+  }
+  $controls = hosting_api_form_look('platform_node_form', array(clone $platform));
+  if (!isset($controls['git][pull_url'])) {
+    hosting_api_refuse('not_found');
+  }
+  return hosting_api_webhook($platform->nid, $controls['git][pull_url']['#value']);
+}
+
+/**
  * POST platforms/<nid>/remove-record: takes the record of a platform that is
  * deleted out of the panel.
  */
@@ -273,6 +291,7 @@ function hosting_api_platform_fields() {
     'managed_docroot' => array('git][repo_docroot', 'text', 'way' => 'git_managed'),
     'managed_reference' => array('git][git_ref', 'text', 'way' => 'git_managed'),
     'managed_pull' => array('git][pull_method', 'choice', 'words' => $pull, 'way' => 'git_managed'),
+    'managed_close_old_webhook' => array('git][pull_old_end', 'yes', 'way' => 'git_managed'),
     'git_repository' => $of('field_git_repository_url', 'git', array('address' => TRUE)),
     'git_reference' => $of('field_git_reference', 'git'),
     'git_docroot' => $of('field_git_docroot', 'git'),
@@ -793,15 +812,18 @@ function hosting_api_platform_drush_locked($path) {
  * For which platforms a newer release of the same code stands ready on another
  * platform this person may use.
  *
- * Judged by platform and not by site, from what the last Verify of each has
- * found. The other one is enabled, of the same system and a higher release: of
- * the same major one first, and for Drupal 10 and later of a later one too. It
- * has the install profiles the sites here use and nearly all of the code beside
- * the system's own, and is no code of the host where this is the account's.
- * Whether one site can go there is for its own tasks to say.
+ * Judged by platform and profile and not by site, from what the last Verify of
+ * each has found. The other one is enabled, of the same system and a higher
+ * release: of the same major one first, and from Drupal 8 on of a later one
+ * too. It has the install profile, and nearly all of the code beside the
+ * system's own, and is no code of the host where this is the account's: that
+ * is no newer version of it. Whether one site can go there is for its own tasks
+ * to say.
  *
  * @return array
- *   Keyed by platform: the number and the release of the other one.
+ *   Keyed by platform: the number and the release of the best one for its
+ *   enabled sites, or of all where it has none, and under "sites" the release
+ *   for those of each profile.
  */
 function hosting_api_platform_newer() {
   $newer = &drupal_static(__FUNCTION__);
@@ -812,17 +834,28 @@ function hosting_api_platform_newer() {
   $all = hosting_api_platform_successors();
   $others = array();
   foreach ($all as $list) {
-    foreach ($list as $nid => $release) {
-      $others[$nid] = $nid;
-    }
+    $others += $list;
   }
-  $open = array_flip(hosting_site_open_platforms(array_values($others), user_load($GLOBALS['user']->uid)));
+  module_load_include('inc', 'hosting_site', 'hosting_site.form');
+  $open = array_flip(hosting_site_open_platforms(array_keys($others), user_load($GLOBALS['user']->uid)));
+  $uses = array();
+  foreach (db_query('SELECT DISTINCT s.platform, s.profile FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status = :enabled', array(':enabled' => HOSTING_SITE_ENABLED)) as $row) {
+    $uses[$row->platform][] = (int) $row->profile;
+  }
   foreach ($all as $nid => $list) {
-    foreach ($list as $other => $release) {
-      if (isset($open[$other])) {
-        $newer[$nid] = array('nid' => $other, 'release' => $release);
-        break;
+    $sites = array();
+    foreach (array_intersect_key($list, $open) as $other => $facts) {
+      $fits = isset($uses[$nid]) ? array_diff(array_intersect($uses[$nid], $facts['profiles']), array_keys($sites)) : array();
+      if (!$fits && isset($uses[$nid])) {
+        continue;
       }
+      $sites += array_fill_keys($fits, $facts['release']);
+      if (!isset($newer[$nid])) {
+        $newer[$nid] = array('nid' => $other, 'release' => $facts['release']);
+      }
+    }
+    if (isset($newer[$nid])) {
+      $newer[$nid]['sites'] = $sites;
     }
   }
   return $newer;
@@ -830,25 +863,22 @@ function hosting_api_platform_newer() {
 
 /**
  * The platforms that hold a newer release of each platform's code, whoever
- * asks, the best one first.
+ * asks, the best one first, each with its release and its install profiles.
  *
- * Kept until a platform or one of its sites has changed.
+ * Kept until a platform has changed.
  */
 function hosting_api_platform_successors() {
   $rows = db_query("SELECT p.nid, p.publish_path, p.status, p.verified, n.changed FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid WHERE n.type = 'platform' AND p.status IN (:there)", array(':there' => array(HOSTING_PLATFORM_ENABLED, HOSTING_PLATFORM_LOCKED)))->fetchAllAssoc('nid', PDO::FETCH_ASSOC);
   if (count($rows) < 2) {
     return array();
   }
-  $profiles = array();
-  foreach (db_query('SELECT DISTINCT s.platform, s.profile FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status <> :deleted', array(':deleted' => HOSTING_SITE_DELETED)) as $row) {
-    $profiles[$row->platform][] = (int) $row->profile;
-  }
-  $sum = md5(serialize(array($rows, $profiles)));
+  $sum = md5(serialize($rows));
   $kept = cache_get('hosting_api:successors');
   if ($kept && $kept->data['sum'] === $sum) {
     return $kept->data['all'];
   }
-  $releases = hosting_api_platform_releases(array_keys($rows));
+  // One whose release is not known is neither older nor newer.
+  $releases = preg_grep('/^[0-9]/', hosting_api_platform_releases(array_keys($rows)));
   $panels = hosting_api_platform_panels();
   $better = array();
   foreach ($releases as $nid => $release) {
@@ -862,23 +892,17 @@ function hosting_api_platform_successors() {
     }
   }
   $all = array();
-  if ($better) {
-    $code = hosting_api_platform_code($better, $releases);
-    foreach ($better as $nid => $others) {
-      $uses = isset($profiles[$nid]) ? $profiles[$nid] : array();
-      foreach ($others as $other => $release) {
-        if (array_diff($uses, $code[$other]['profiles']) || !hosting_api_platform_holds($code[$nid]['own'], $code[$other]['all'])) {
-          unset($others[$other]);
-        }
-      }
-      if ($others) {
-        $major = (int) $releases[$nid];
-        uasort($others, function ($a, $b) use ($major) {
-          // The same major one first, then the highest.
-          $same = ((int) $b === $major) - ((int) $a === $major);
-          return $same ? $same : version_compare($b, $a);
-        });
-        $all[$nid] = $others;
+  $code = $better ? hosting_api_platform_code($better, $releases) : array();
+  foreach ($better as $nid => $others) {
+    $major = (int) $releases[$nid];
+    uasort($others, function ($a, $b) use ($major) {
+      // The same major one first, then the highest.
+      $same = ((int) $b === $major) - ((int) $a === $major);
+      return $same ? $same : version_compare($b, $a);
+    });
+    foreach ($others as $other => $release) {
+      if (hosting_api_platform_holds($code[$nid]['own'], $code[$other]['all'])) {
+        $all[$nid][$other] = array('release' => $release, 'profiles' => $code[$other]['profiles']);
       }
     }
   }
@@ -887,13 +911,16 @@ function hosting_api_platform_successors() {
 }
 
 /**
- * Whether a release is a later one its sites can go to in one step.
+ * Whether a release is a later one that sites can go to.
+ *
+ * A Drupal site up to 7 moves within its major version alone; from 8 on an
+ * update leads to the next ones.
  */
 function hosting_api_platform_is_newer($release, $other, $kind) {
   if (version_compare($other, $release, '<=')) {
     return FALSE;
   }
-  return $kind !== 'drupal' || (int) $other === (int) $release || (int) $release >= 10;
+  return $kind !== 'drupal' || (int) $release >= 8 || (int) $other === (int) $release;
 }
 
 /**
