@@ -355,7 +355,7 @@ function hosting_api_whole_move_read($request) {
       break;
     }
     $last = $row;
-    $judged = hosting_migrate_platform_judge(node_load($row->nid), $to);
+    $judged = hosting_migrate_platform_judge(node_load($row->nid), $to, $platform->nid);
     $sites[] = array(
       'site' => array('nid' => (int) $row->nid, 'name' => hosting_api_text($row->title)),
       'may' => $judged['passed'],
@@ -530,7 +530,7 @@ function hosting_api_whole_move_refusal($platform, $site, $to) {
   if (!hosting_api_try_lock('hosting_api:object:' . $site->nid)) {
     return 'Something else is being changed about this site at the moment.';
   }
-  $judged = hosting_migrate_platform_judge($site, $to);
+  $judged = hosting_migrate_platform_judge($site, $to, $platform->nid);
   return $judged['why'];
 }
 

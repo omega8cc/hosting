@@ -92,11 +92,11 @@ function hosting_migrate_platform($form, $form_state, $node) {
             $link = l(t('Compare'), 'hosting/migrate/compare/' . $site_id . '/' . $form_state['storage']['instance'][$site_id], $options);
           }
           else {
-            $link = t('Profile not found');
+            $link = '';
           }
           // Not in the numbers: why it stays although its packages could go.
-          if (isset($form_state['storage']['instance'][$site_id]) && !$status['error'] && !empty($form_state['storage']['why'][$site_id])) {
-            $link .= '<br />' . check_plain($form_state['storage']['why'][$site_id]);
+          if (!empty($form_state['storage']['why'][$site_id])) {
+            $link .= ($link === '' ? '' : '<br />') . check_plain($form_state['storage']['why'][$site_id]);
           }
           $row[] = $link;
           $rows[] = array(
@@ -152,7 +152,7 @@ function hosting_migrate_platform_submit($form, &$form_state) {
       while ($site = $result->fetch()) {
         $operations[] = array(
           'hosting_migrate_platform_batch',
-          array($site->nid, $form_state['values']['target_platform'], $form_state),
+          array($site->nid, $form_state['values']['target_platform'], $form['#current_platform']->nid),
         );
       }
       if (count($operations)) {
@@ -363,15 +363,12 @@ function hosting_migrate_profile_instance($site, $platform) {
  * Batch comparison of site packages between platforms to determine
  * if the site can be migrated to the target platform or not.
  */
-function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
-  if (!isset($context['sandbox']['progress'])) {
-    $context['sandbox']['progress'] = 0;
-  }
+function hosting_migrate_platform_batch($site_id, $target_platform, $from) {
   $site = node_load($site_id);
   $batch = &batch_get();
-  $judged = hosting_migrate_platform_judge($site, $target_platform);
+  $judged = hosting_migrate_platform_judge($site, $target_platform, $from);
   $batch['form_state']['storage']['status'][$site->nid] = $judged['status'];
-  $batch['form_state']['storage']['why'][$site->nid] = $judged['why'];
+  $batch['form_state']['storage']['why'][$site->nid] = $judged['beside'];
   if ($judged['instance']) {
     $batch['form_state']['storage']['instance'][$site->nid] = $judged['instance'];
   }
@@ -384,43 +381,59 @@ function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
 /**
  * Whether a site can go to another platform with "Migrate Sites".
  *
+ * @param object $site
+ *   The site node.
+ * @param int $target_platform
+ *   The platform it is to go to.
+ * @param int $from
+ *   The platform the list is of.
+ *
  * @return array
  *   'passed'; 'why' not, a sentence in plain text, or ''; 'status' with the
- *   numbers 'error', 'missing' and 'upgrade'; and 'instance', the install
- *   profile's on that platform, or 0.
+ *   numbers 'error', 'missing' and 'upgrade'; 'instance', the install profile's
+ *   on that platform, or 0; and 'beside', what the panel's own list says beside
+ *   the numbers: 'why', but where they tell it themselves.
  */
-function hosting_migrate_platform_judge($site, $target_platform) {
-  $failed = array('passed' => FALSE, 'why' => '', 'status' => array('error' => 1, 'missing' => 0, 'upgrade' => 0), 'instance' => 0);
+function hosting_migrate_platform_judge($site, $target_platform, $from) {
+  $failed = array('passed' => FALSE, 'why' => '', 'status' => array('error' => 1, 'missing' => 0, 'upgrade' => 0), 'instance' => 0, 'beside' => '');
+  // First, as a site that is disabled or being deleted closes the task, which
+  // says nothing of the reason.
+  $why = hosting_migrate_platform_refusal($site, $target_platform, $from);
   // A site whose Migrate task is denied by the task's own access callback
   // (a Grav or Textpattern site, where the backend refuses the task) fails
   // the evaluation here, so the batch never queues a task that can only
   // fail. The per-site dialog consults the same callback through the menu.
   if (!hosting_task_type_access($site, 'migrate')) {
-    $failed['why'] = t('This task cannot be started for this site, or not by you.');
+    $failed['why'] = $why === '' ? t('This task cannot be started for this site, or not by you.') : $why;
+    $failed['beside'] = $failed['why'];
     return $failed;
   }
   // Determine whether the install profile is available on the target platform
   $instance = hosting_migrate_profile_instance($site, $target_platform);
   if (!$instance) {
-    $failed['why'] = t('That platform does not have the install profile of the site.');
+    $failed['why'] = $why === '' ? t('That platform does not have the install profile of the site.') : $why;
+    $failed['beside'] = $why === '' ? t('Profile not found') : $why;
     return $failed;
   }
   $status = hosting_package_comparison($site->nid, $instance->iid, 'site', 'profile');
   $profile = node_load($site->profile);
   // If there were no errors, this site passes and can be migrated. The
   // hostmaster site can not be upgraded via the interface.
-  if ($status['error']) {
+  $beside = $why;
+  if ($why !== '') {
+    // It stays, and its numbers are shown.
+  }
+  elseif ($status['error']) {
     $why = format_plural((int) $status['error'], 'The database of 1 of its modules is newer than the code there.', 'The database of @count of its modules is newer than the code there.');
   }
   elseif ($profile->short_name == 'hostmaster') {
     $why = t('The control panel itself cannot be moved.');
-  }
-  else {
-    $why = hosting_migrate_platform_refusal($site, $target_platform, $site->platform);
+    $beside = $why;
   }
   return array(
     'passed' => $why === '',
     'why' => $why,
+    'beside' => $beside,
     'status' => $status,
     'instance' => $instance->iid,
   );
