@@ -227,7 +227,10 @@ function hosting_api_overview_newer($most) {
   $newer = hosting_api_newer_of($nids);
   $sites = array();
   foreach ($nids as $nid) {
-    $sites[$newer[$nid]['release']][] = $nid;
+    // Its row can have gone since the question before.
+    if (isset($newer[$nid])) {
+      $sites[$newer[$nid]['release']][] = $nid;
+    }
   }
   uksort($sites, function ($a, $b) use ($sites) {
     return count($sites[$a]) === count($sites[$b]) ? version_compare($b, $a) : count($sites[$b]) - count($sites[$a]);
