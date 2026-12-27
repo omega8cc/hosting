@@ -416,6 +416,21 @@ function hook_hosting_task_update_status($task, $status) {
 }
 
 /**
+ * React to a task whose runner has died without writing how it ended.
+ *
+ * The queue has marked it as failed then, without
+ * hook_hosting_task_update_status(). Nobody knows how far it got.
+ *
+ * @param object $task
+ *   The task, as it is now.
+ *
+ * @see hosting_task_reap_orphaned_tasks()
+ */
+function hook_hosting_task_reaped($task) {
+  watchdog('hosting_example', 'The task @title was cut off.', array('@title' => $task->title));
+}
+
+/**
  * Return a list of Aegir entities to guard against destructive tasks.
  *
  * @see: hook_hosting_task_dangerous_tasks().

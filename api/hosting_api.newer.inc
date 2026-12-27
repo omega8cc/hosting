@@ -40,7 +40,7 @@ define('HOSTING_API_NEWER_OLD', 172800);
 /**
  * Whether a judgement is due now.
  *
- * Asked at every run of the panel's dispatcher, so three small questions.
+ * Asked at every run of the panel's dispatcher, so a few small questions.
  */
 function hosting_api_newer_due() {
   $last = db_query('SELECT created, took FROM {hosting_api_newer_event} WHERE nid = 0 ORDER BY id DESC')->fetchObject();
@@ -53,10 +53,30 @@ function hosting_api_newer_due() {
   }
   $since = db_query('SELECT MIN(created) FROM {hosting_api_newer_event} WHERE nid <> 0')->fetchField();
   if (!$since) {
+    $since = hosting_api_newer_unheard($last->created);
+  }
+  if (!$since) {
     // The lists that allow and forbid upgrades are files, changed by hand.
     return time() - $last->created >= 86400;
   }
   return time() - $since > HOSTING_API_NEWER_ROW || !hosting_api_newer_verifying();
+}
+
+/**
+ * When the first task has ended in an error since a time, or NULL.
+ *
+ * For those that ended without a word to anybody: BOA's guard on the server
+ * marks a task that has lost its runner in the table alone, where the panel's
+ * own code is out of work.
+ */
+function hosting_api_newer_unheard($judged) {
+  return db_query('SELECT MIN(t.executed + t.delta) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE t.task_status = :error AND t.executed > :long AND t.executed + t.delta >= :judged AND t.task_type NOT IN (:idle)', array(
+    ':error' => HOSTING_TASK_ERROR,
+    ':idle' => hosting_api_newer_idle(),
+    // So long a task may have run, or lain there.
+    ':long' => $judged - 7 * 86400,
+    ':judged' => $judged,
+  ))->fetchField();
 }
 
 /**

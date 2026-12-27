@@ -271,12 +271,19 @@ function hosting_api_newer_changed($nid) {
 }
 
 /**
+ * The tasks that change neither a site nor its code.
+ */
+function hosting_api_newer_idle() {
+  return array('login-reset', 'flush_cache', 'backup-delete');
+}
+
+/**
  * Implements hook_hosting_task_update_status().
  *
- * Every task that has ended, but those that change neither a site nor its code.
+ * Every task that has ended, but the idle ones.
  */
 function hosting_api_hosting_task_update_status($task, $status) {
-  if (in_array($status, array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING)) || in_array($task->task_type, array('login-reset', 'flush_cache', 'backup-delete'))) {
+  if (in_array($status, array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING)) || in_array($task->task_type, hosting_api_newer_idle())) {
     return;
   }
   hosting_api_newer_changed($task->rid);
@@ -289,6 +296,15 @@ function hosting_api_hosting_task_update_status($task, $status) {
       // As above.
     }
   }
+}
+
+/**
+ * Implements hook_hosting_task_reaped().
+ *
+ * One that was cut off can have moved the site, or half of it.
+ */
+function hosting_api_hosting_task_reaped($task) {
+  hosting_api_hosting_task_update_status($task, HOSTING_TASK_ERROR);
 }
 
 /**

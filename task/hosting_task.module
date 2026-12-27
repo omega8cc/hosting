@@ -2032,6 +2032,12 @@ function hosting_task_reap_orphaned_tasks() {
     if ($updated) {
       hosting_task_log($row->vid, 'error', t('Task runner process @pid is gone without reporting a final status; marked failed by the queue reaper.', array('@pid' => (int) $row->pid)));
       watchdog('hosting_task', 'Reaped orphaned task node/@nid revision @vid: runner process @pid is gone.', array('@nid' => $row->nid, '@vid' => $row->vid, '@pid' => (int) $row->pid), WATCHDOG_WARNING);
+      // Not hook_hosting_task_update_status(): that one is of an end the runner
+      // has written itself, and others are stopped by it.
+      $task = node_load($row->nid, $row->vid);
+      if ($task) {
+        module_invoke_all('hosting_task_reaped', $task);
+      }
       $reaped++;
     }
   }
