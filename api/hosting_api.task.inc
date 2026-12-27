@@ -1035,8 +1035,16 @@ function hosting_api_task_offer($fields, $controls) {
     );
     if (isset($found['#options'])) {
       $facts['choices'] = array();
+      // The platform the panel runs on is no place for a site, whatever the
+      // panel's own form lists.
+      $panels = $name === 'target_platform' ? hosting_api_platform_panels() : array();
       foreach ($found['#options'] as $option => $label) {
-        $facts['choices'][] = array('value' => $say($option), 'label' => hosting_api_task_words($label));
+        if (!isset($panels[$option])) {
+          $facts['choices'][] = array('value' => $say($option), 'label' => hosting_api_task_words($label));
+        }
+      }
+      if (is_int($facts['value']) && isset($panels[$facts['value']])) {
+        $facts['value'] = NULL;
       }
     }
     $offer[] = $facts;
