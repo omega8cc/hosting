@@ -23,8 +23,8 @@ module_load_include('inc', 'hosting_api', 'hosting_api.client');
  * - the name of the form's control, as form_set_error() writes it.
  * - what it takes: text, number, yes (true or false), name (of a site to be,
  *   or one to take over), platform (a number, of one this person may put a
- *   site on), upgrade (a number, or "build"), lines (a list of texts), backup
- *   (its number) or backups (a list of them).
+ *   site on), upgrade (a number, or "build"), lines (a list of texts), ticks (a
+ *   list of the choices), backup (its number) or backups (a list of them).
  * - needed: it has to be sent, because the dialog shows a choice made already
  *   and goes on with it: to throw changes away, say.
  * - also: other names under which the form complains about it.
@@ -129,6 +129,9 @@ function hosting_api_task_types($kind = 'site') {
     'txp_upgrade' => $copy,
     'txp_rename' => $rename,
     'txp_cutover' => $cutover,
+    'static_copy' => array('new_uri' => $name, 'static_fresh' => array('parameters][static_fresh', 'yes')),
+    // The points of its check that are accepted.
+    'static_cutover' => array('accept' => array('parameters][accept', 'ticks')),
   ) + $git;
 }
 
@@ -597,7 +600,12 @@ function hosting_api_task_check_confirm($node, $type, $args, $body) {
     hosting_api_check_names(array_intersect_key($body, array('confirm' => 1)), array());
     return;
   }
-  if ($cutover) {
+  if ($type === 'static_cutover') {
+    // The copy knows the one name it can take.
+    $pair = hosting_static_pair($node);
+    $names = array($pair['target']);
+  }
+  elseif ($cutover) {
     // As it was sent, and as the panel reads it.
     $names = isset($args['target_domain']) ? array($args['target_domain'], hosting_site_get_domain($args['target_domain'])) : array();
   }
@@ -668,6 +676,11 @@ function hosting_api_task_sent($sent, $fields) {
         $say = 'This has to be a list of texts of one line each.';
         break;
 
+      case 'ticks':
+        $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_string') === $value;
+        $say = 'This has to be a list of texts.';
+        break;
+
       case 'backups':
         $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_int') === $value;
         $say = 'This has to be a list of numbers.';
@@ -715,6 +728,9 @@ function hosting_api_task_values($sent, $fields) {
     elseif ($kind === 'lines') {
       $value = implode("\n", $value);
     }
+    elseif ($kind === 'ticks') {
+      $value = drupal_map_assoc($value);
+    }
     drupal_array_set_nested_value($values, explode('][', $control), is_int($value) ? (string) $value : $value);
   }
   return $values;
@@ -728,8 +744,14 @@ function hosting_api_task_values($sent, $fields) {
  */
 function hosting_api_task_submit($node, $type, $sent, $fields) {
   $known = hosting_available_tasks($node->type);
+  $values = hosting_api_task_values($sent, $fields);
+  if ($type === 'static_cutover') {
+    // It was typed, as for every other cutover; this dialog has a field for it.
+    $pair = hosting_static_pair($node);
+    $values['parameters']['confirm'] = $pair['target'];
+  }
   $state = array(
-    'values' => hosting_api_task_values($sent, $fields) + array('op' => $known[$type]['title']),
+    'values' => $values + array('op' => $known[$type]['title']),
     'programmed_bypass_access_check' => FALSE,
   );
   drupal_form_submit('hosting_task_confirm_form', $state, clone $node, $type);
@@ -929,7 +951,7 @@ function hosting_api_task_controls($form) {
           $controls[$name]['#value'] = $child['#return_value'];
         }
       }
-      elseif (in_array($type, array('textfield', 'textarea', 'select', 'radios', 'checkbox'))) {
+      elseif (in_array($type, array('textfield', 'textarea', 'select', 'radios', 'checkbox', 'checkboxes'))) {
         $controls[implode('][', $child['#parents'])] = $child;
       }
       else {
@@ -979,7 +1001,7 @@ function hosting_api_task_offer($fields, $controls) {
       'label' => isset($found['#title']) ? hosting_api_task_words($found['#title']) : (isset($field['label']) ? $field['label'] : ''),
       'help' => isset($found['#description']) ? hosting_api_task_words($found['#description']) : '',
       'required' => !empty($found['#required']) || !empty($field['needed']),
-      'value' => $say($found['#value']),
+      'value' => $kind === 'ticks' ? array() : $say($found['#value']),
     );
     if (isset($found['#options'])) {
       $facts['choices'] = array();
