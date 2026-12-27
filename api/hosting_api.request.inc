@@ -230,6 +230,9 @@ function hosting_api_routes() {
 function hosting_api_answer_call() {
   // Nothing of a call goes into a browser session, a message least of all.
   drupal_save_session(FALSE);
+  // Some room for the last answer of a call that has used up its memory.
+  $GLOBALS['hosting_api_room'] = str_repeat(' ', 1048576);
+  register_shutdown_function('hosting_api_answer_broken');
   try {
     hosting_api_answer(200, hosting_api_call());
   }
@@ -256,13 +259,39 @@ function hosting_api_answer_call() {
 }
 
 /**
+ * Answers a call that PHP itself has ended: out of memory or time, and before
+ * PHP 7 any error in the code.
+ *
+ * Nothing it wrote stays: the database takes back what was not finished as soon
+ * as the first connection goes.
+ */
+function hosting_api_answer_broken() {
+  $error = error_get_last();
+  if (!$error || !in_array($error['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_RECOVERABLE_ERROR)) || headers_sent() || !empty($GLOBALS['hosting_api_sent'])) {
+    return;
+  }
+  unset($GLOBALS['hosting_api_room']);
+  // The reason is not to go with the change it ended.
+  Database::closeConnection();
+  $reason = substr((string) strtok($error['message'], "\n"), 0, 500);
+  hosting_api_send(500, hosting_api_failed(new ErrorException($reason, 0, $error['type'], $error['file'], $error['line'])));
+}
+
+/**
  * Answers "failed" with a number that finds the reason.
+ */
+function hosting_api_answer_failed($e) {
+  hosting_api_answer(500, hosting_api_failed($e));
+}
+
+/**
+ * Keeps the reason of a failure and returns the answer with its number.
  *
  * The reason is kept in a table of this module: BOA switches Drupal's logs off
  * on its panels, and their PHP can write into no log of the server. The words
  * of a database error can hold what was sent, so only its numbers are kept.
  */
-function hosting_api_answer_failed($e) {
+function hosting_api_failed($e) {
   $reference = substr(bin2hex(drupal_random_bytes(8)), 0, 12);
   $facts = array(
     '%reference' => $reference,
@@ -294,20 +323,28 @@ function hosting_api_answer_failed($e) {
   catch (Exception $ignored) {
     // As above.
   }
-  hosting_api_answer(500, array(
+  return array(
     'ok' => FALSE,
     'error' => array(
       'code' => 'failed',
       'message' => 'Something went wrong. Give this reference to the operator of the server: ' . $reference . '.',
       'reference' => $reference,
     ),
-  ));
+  );
 }
 
 /**
  * Sends an answer and ends the request.
  */
 function hosting_api_answer($http, $answer) {
+  hosting_api_send($http, $answer);
+  drupal_exit();
+}
+
+/**
+ * Sends an answer.
+ */
+function hosting_api_send($http, $answer) {
   // Whatever a module or a PHP notice printed on the way is no part of it.
   if (ob_get_level() && ob_get_length()) {
     ob_clean();
@@ -328,7 +365,7 @@ function hosting_api_answer($http, $answer) {
   drupal_add_http_header('X-Content-Type-Options', 'nosniff');
   hosting_api_no_cache();
   print $text;
-  drupal_exit();
+  $GLOBALS['hosting_api_sent'] = TRUE;
 }
 
 /**
