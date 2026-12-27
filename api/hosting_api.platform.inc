@@ -76,7 +76,7 @@ function hosting_api_platform_create($request) {
     if (isset($controls['publish_path']['#machine_name'])) {
       $rule = $controls['publish_path']['#machine_name'];
       $made = preg_replace('@' . $rule['replace_pattern'] . '@', $rule['replace'], drupal_strtolower($title));
-      $values['publish_path'] = substr($made, 0, $controls['publish_path']['#maxlength']);
+      $values['publish_path'] = (string) substr($made, 0, $controls['publish_path']['#maxlength']);
     }
   }
   try {

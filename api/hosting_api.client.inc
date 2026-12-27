@@ -100,6 +100,16 @@ function hosting_api_client_options($request) {
 }
 
 /**
+ * The internal name that page would make of a name.
+ */
+function hosting_api_client_internal_name($name, $rule, $length) {
+  $made = preg_replace('@' . $rule['replace_pattern'] . '@', $rule['replace'], drupal_strtolower($name));
+  // Of nothing PHP 5.6 gives FALSE here, which a form takes for a field that
+  // was not sent, and says nothing of it.
+  return (string) substr($made, 0, $length);
+}
+
+/**
  * POST clients: a new client, and with an e-mail address a login for it.
  */
 function hosting_api_client_create($request) {
@@ -112,9 +122,7 @@ function hosting_api_client_create($request) {
   $name = isset($sent['name']) ? $sent['name'] : '';
   if (!isset($sent['internal_name']) && isset($controls['uname'])) {
     // The page's own script makes it of the name in the same way.
-    $rule = $controls['uname']['#machine_name'];
-    $made = preg_replace('@' . $rule['replace_pattern'] . '@', $rule['replace'], drupal_strtolower($name));
-    $values['uname'] = substr($made, 0, $controls['uname']['#maxlength']);
+    $values['uname'] = hosting_api_client_internal_name($name, $controls['uname']['#machine_name'], $controls['uname']['#maxlength']);
   }
   $mail = isset($sent['mail']) ? trim($sent['mail']) : '';
   if ($mail !== '') {
