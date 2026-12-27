@@ -535,6 +535,7 @@ function hosting_api_platform_facts($platform) {
     'status' => $platform->platform_status,
     'makefile' => $platform->makefile,
   );
+  module_load_include('inc', 'hosting_api', 'hosting_api.whole');
   list($facts) = hosting_api_platform_rows(array($row));
   $newer = hosting_api_newer_of(array($platform->nid));
   $server = hosting_api_reference($platform->web_server);
@@ -552,6 +553,8 @@ function hosting_api_platform_facts($platform) {
       'docroot' => hosting_api_platform_field($platform, 'field_composer_project_docroot'),
     ) : NULL,
     'tasks' => hosting_api_site_tasks($platform),
+    'upgrade_all' => hosting_api_whole_upgrade_state($platform),
+    'move_sites' => hosting_api_whole_move_state($platform),
   ) + hosting_api_platform_family($platform) + array(
     'edit' => hosting_api_platform_editable($platform),
     'delete' => hosting_api_platform_deletable($platform),

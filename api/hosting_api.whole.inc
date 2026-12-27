@@ -161,15 +161,62 @@ function hosting_api_whole_upgrade_start_build($platform, $sent) {
  */
 function hosting_api_whole_upgrade_platform($request) {
   $platform = hosting_api_node($request['args'][0], 'platform');
-  if (!function_exists('hosting_tasks_extra_drupal_upgrade_all_judge') || hosting_api_is_panel_platform($platform)
-    || !user_access('create drupal_upgrade_all task') || !node_access('update', $platform)) {
-    hosting_api_refuse('not_allowed');
-  }
-  $release = hosting_tasks_extra_platform_release($platform);
-  if ($release === '' || version_compare($release, '10', '<') || hosting_tasks_extra_platform_is_foreign($platform->nid)) {
-    hosting_api_refuse('not_allowed', 'Upgrade all sites is for platforms of Drupal 10 and later.');
+  if (!hosting_api_whole_upgrade_is_there($platform)) {
+    hosting_api_refuse('not_allowed', function_exists('hosting_tasks_extra_drupal_upgrade_all_judge') && user_access('create drupal_upgrade_all task') && node_access('update', $platform)
+      ? 'Upgrade all sites is for platforms of Drupal 10 and later.' : '');
   }
   return $platform;
+}
+
+/**
+ * Whether "Upgrade all sites" can be begun on a platform, by what the panel
+ * asks to draw its button: no site is judged for this.
+ *
+ * @return array|null
+ *   'open' and 'why' not; NULL where the platform has no such task or this
+ *   person none.
+ */
+function hosting_api_whole_upgrade_state($platform) {
+  if (!hosting_api_whole_upgrade_is_there($platform)) {
+    return NULL;
+  }
+  $why = hosting_tasks_extra_drupal_upgrade_all_why($platform, $GLOBALS['user']);
+  if ($why === '' && !hosting_tasks_extra_drupal_upgrade_all_task_access($platform, 'drupal_upgrade_all')) {
+    $why = 'no enabled site is on this platform';
+  }
+  return array('open' => $why === '', 'why' => $why === '' ? NULL : hosting_api_whole_sentence($why));
+}
+
+/**
+ * Whether a platform has "Upgrade all sites" at all for this person.
+ */
+function hosting_api_whole_upgrade_is_there($platform) {
+  if (!function_exists('hosting_tasks_extra_drupal_upgrade_all_judge') || hosting_api_is_panel_platform($platform)
+    || !user_access('create drupal_upgrade_all task') || !node_access('update', $platform)) {
+    return FALSE;
+  }
+  $release = hosting_tasks_extra_platform_release($platform);
+  return $release !== '' && version_compare($release, '10', '>=') && !hosting_tasks_extra_platform_is_foreign($platform->nid);
+}
+
+/**
+ * Whether "Migrate Sites" can be begun on a platform.
+ *
+ * @return array|null
+ *   As hosting_api_whole_upgrade_state().
+ */
+function hosting_api_whole_move_state($platform) {
+  if (hosting_api_is_panel_platform($platform) || !hosting_task_type_access($platform, 'migrate')) {
+    return NULL;
+  }
+  $why = NULL;
+  if (!db_query_range('SELECT 1 FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.platform = :nid AND s.status = :enabled AND s.verified > 0', 0, 1, array(':nid' => $platform->nid, ':enabled' => HOSTING_SITE_ENABLED))->fetchField()) {
+    $why = 'This platform does not have any sites that can be migrated.';
+  }
+  elseif (!array_diff_key(hosting_api_whole_move_others(), hosting_api_platform_panels(), array($platform->nid => 1))) {
+    $why = 'There are no alternate platforms to migrate to.';
+  }
+  return array('open' => $why === NULL, 'why' => $why);
 }
 
 /**
@@ -432,12 +479,19 @@ function hosting_api_whole_move_platform($request) {
  * The one the panel runs on is no place for them, whatever the page says.
  */
 function hosting_api_whole_move_is_open($platform, $to) {
-  $others = function_exists('_hosting_get_allowed_platforms') ? _hosting_get_allowed_platforms() : _hosting_get_enabled_platforms();
+  $others = hosting_api_whole_move_others();
   if ($to == $platform->nid || !isset($others[$to])) {
     return FALSE;
   }
   $target = node_load($to);
   return $target && !hosting_api_is_panel_platform($target);
+}
+
+/**
+ * The platforms the page of "Migrate Sites" lists for this person.
+ */
+function hosting_api_whole_move_others() {
+  return function_exists('_hosting_get_allowed_platforms') ? _hosting_get_allowed_platforms() : _hosting_get_enabled_platforms();
 }
 
 /**
