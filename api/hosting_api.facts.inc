@@ -20,12 +20,14 @@ function hosting_api_site_more($site) {
     // Its links are the buttons of two tasks, which have places of their own.
     $updates = hosting_api_task_words(preg_replace(array('#<a\b[^>]*>.*?</a>#is', '#<br\s*/?>#i'), array('', ' '), $updates));
   }
-  $removable = hosting_api_is_panel($site) ? NULL : hosting_api_client_deletable($site);
+  $own = hosting_api_is_panel($site);
+  $removable = $own ? NULL : hosting_api_client_deletable($site);
   if ($removable && $removable['why'] !== NULL) {
     $removable['why'] = hosting_api_task_words($removable['why']);
   }
   return array(
-    'database' => isset($site->db_name) && $site->db_name !== '' ? hosting_api_text($site->db_name) : NULL,
+    // The panel's own is nobody's to know here.
+    'database' => !$own && isset($site->db_name) && $site->db_name !== '' ? hosting_api_text($site->db_name) : NULL,
     'https' => hosting_api_site_https($site),
     'cron' => hosting_api_site_cron($site),
     'git' => hosting_api_site_git($site),
