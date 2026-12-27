@@ -354,15 +354,22 @@ function hosting_api_newer_forget() {
  * The platforms named as a place to go to that this person may use, keyed by
  * number: enabled, for one of their clients or for everybody, and of a system
  * whose Upgrade they may start.
+ *
+ * @param bool $whole
+ *   Of one site, or of all sites of a platform at once.
  */
-function hosting_api_newer_open() {
+function hosting_api_newer_open($whole = FALSE) {
   $open = &drupal_static(__FUNCTION__, array());
-  $uid = (int) $GLOBALS['user']->uid;
+  $uid = $GLOBALS['user']->uid . ($whole ? ' all' : '');
   if (!isset($open[$uid])) {
     module_load_include('inc', 'hosting_site', 'hosting_site.form');
-    $may = array('drupal' => user_access('create drupal_upgrade task'), 'textpattern' => user_access('create txp_upgrade task'));
+    $may = array(
+      'drupal' => user_access($whole ? 'create drupal_upgrade_all task' : 'create drupal_upgrade task'),
+      // It has none for a whole platform.
+      'textpattern' => user_access('create txp_upgrade task'),
+    );
     $open[$uid] = array();
-    foreach (hosting_site_open_platforms(db_query('SELECT DISTINCT platform FROM {hosting_api_newer}')->fetchCol(), user_load($uid)) as $nid) {
+    foreach (hosting_site_open_platforms(db_query('SELECT DISTINCT platform FROM {hosting_api_newer}')->fetchCol(), user_load($GLOBALS['user']->uid)) as $nid) {
       $kind = hosting_api_kind($nid);
       if (!empty($may[$kind])) {
         $open[$uid][$nid] = TRUE;
@@ -373,13 +380,46 @@ function hosting_api_newer_open() {
 }
 
 /**
+ * The platforms with a place to go to of which this person hears: those they may
+ * change. On the page of any other there is nothing for them to start.
+ */
+function hosting_api_newer_platforms() {
+  $mine = &drupal_static(__FUNCTION__, array());
+  $uid = $GLOBALS['user']->uid;
+  if (!isset($mine[$uid])) {
+    $mine[$uid] = array();
+    $open = array_keys(hosting_api_newer_open(TRUE));
+    if ($open) {
+      $query = db_select('node', 'n')->fields('n', array('nid'))->distinct();
+      $query->join('hosting_api_newer', 'k', 'k.nid = n.nid');
+      // As node_access('update'), for all of them in one question.
+      $mine[$uid] = $query->condition('n.type', 'platform')
+        ->condition('k.platform', $open, 'IN')
+        ->addTag('node_access')
+        ->addMetaData('op', 'update')
+        ->execute()
+        ->fetchCol();
+    }
+  }
+  return $mine[$uid];
+}
+
+/**
  * Where some sites or platforms could go, for the person who asks.
+ *
+ * @param array $nids
+ *   Their numbers.
+ * @param bool $whole
+ *   These are platforms.
  *
  * @return array
  *   Keyed by number, for those that could: nid, the platform's, and release.
  */
-function hosting_api_newer_of($nids) {
-  $open = $nids ? hosting_api_newer_open() : array();
+function hosting_api_newer_of($nids, $whole = FALSE) {
+  if ($whole) {
+    $nids = array_intersect($nids, hosting_api_newer_platforms());
+  }
+  $open = $nids ? hosting_api_newer_open($whole) : array();
   $found = array();
   if ($open) {
     foreach (db_query('SELECT nid, platform, version FROM {hosting_api_newer} WHERE nid IN (:nids) ORDER BY nid, delta', array(':nids' => $nids)) as $row) {
@@ -392,8 +432,15 @@ function hosting_api_newer_of($nids) {
 }
 
 /**
- * Leaves in a query of sites or platforms those that could go to a newer
- * release.
+ * Leaves in a query of platforms those with a newer release.
+ */
+function hosting_api_newer_only_platforms($query) {
+  $mine = hosting_api_newer_platforms();
+  return $mine ? $query->condition('n.nid', $mine, 'IN') : $query->where('1 = 0');
+}
+
+/**
+ * Leaves in a query of sites those that could go to a newer release.
  */
 function hosting_api_newer_only($query) {
   $open = array_keys(hosting_api_newer_open());

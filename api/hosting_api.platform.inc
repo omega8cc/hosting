@@ -487,7 +487,7 @@ function hosting_api_platform_filtered($sent) {
     $query->condition('p.status', HOSTING_PLATFORM_LOCKED);
   }
   elseif ($state === 'newer') {
-    hosting_api_newer_only($query);
+    hosting_api_newer_only_platforms($query);
   }
   elseif ($state !== NULL) {
     hosting_api_sites_in_state($query, $state);
@@ -516,7 +516,7 @@ function hosting_api_platform_rows($rows) {
   }
   $releases = hosting_api_platform_releases($nids);
   $built = hosting_api_platform_built($makefiles);
-  $newer = hosting_api_newer_of($nids);
+  $newer = hosting_api_newer_of($nids, TRUE);
   $panels = hosting_api_platform_panels();
   $tasks = user_access('access task logs') ? hosting_api_last_tasks($nids) : array();
   // As the panel's list counts them: every one that is there, whoever looks.
@@ -558,7 +558,7 @@ function hosting_api_platform_facts($platform) {
   );
   module_load_include('inc', 'hosting_api', 'hosting_api.whole');
   list($facts) = hosting_api_platform_rows(array($row));
-  $newer = hosting_api_newer_of(array($platform->nid));
+  $newer = hosting_api_newer_of(array($platform->nid), TRUE);
   $server = hosting_api_reference($platform->web_server);
   $makefile = hosting_api_address($platform->makefile);
   return $facts + array(
