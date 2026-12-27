@@ -130,11 +130,13 @@ function hosting_api_no_cache() {
  * Implements hook_preprocess_page().
  *
  * A link in the header to the program that shows the panel in its own way, for
- * who may use it. The server's administrator says where it is.
+ * who may use it. The server's administrator says where it is. That word comes
+ * along when the panel moves to another server, the server's key does not:
+ * without one there is nobody at that address yet.
  */
 function hosting_api_preprocess_page(&$variables) {
   $address = variable_get('hosting_api_interface', '');
-  if (!is_string($address) || !preg_match('#^(?:https:/)?/[^/\s]#', $address) || user_is_anonymous() || !user_access('use the panel interface')) {
+  if (hosting_api_box_key() === '' || !is_string($address) || !preg_match('#^(?:https:/)?/[^/\s]#', $address) || user_is_anonymous() || !user_access('use the panel interface')) {
     return;
   }
   $variables['main_menu'] = empty($variables['main_menu']) ? array() : $variables['main_menu'];
