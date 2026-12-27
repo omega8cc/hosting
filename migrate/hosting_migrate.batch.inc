@@ -94,6 +94,10 @@ function hosting_migrate_platform($form, $form_state, $node) {
           else {
             $link = t('Profile not found');
           }
+          // Not in the numbers: why it stays although its packages could go.
+          if (isset($form_state['storage']['instance'][$site_id]) && !$status['error'] && !empty($form_state['storage']['why'][$site_id])) {
+            $link .= '<br />' . check_plain($form_state['storage']['why'][$site_id]);
+          }
           $row[] = $link;
           $rows[] = array(
             'data' => $row,
@@ -209,7 +213,7 @@ function hosting_migrate_platform_submit($form, &$form_state) {
  */
 function hosting_migrate_platform_submit_batch($site_id, $target_platform, $url, $platform_task_vid, &$context) {
   $done = hosting_migrate_platform_queue(node_load($site_id), $target_platform, $url, $platform_task_vid);
-  $context['results'][$done['task'] ? 'queued' : 'refused'][] = $done['url'];
+  $context['results'][$done['task'] ? 'queued' : 'refused'][] = $done['url'] . ($done['why'] === '' ? '' : ' (' . $done['why'] . ')');
 }
 
 /**
@@ -225,24 +229,93 @@ function hosting_migrate_platform_submit_batch($site_id, $target_platform, $url,
  *   The revision of the task that stands for the whole run on the platform.
  *
  * @return array
- *   'task', what hosting_add_task() gave, and 'url'.
+ *   'task', what hosting_add_task() gave, or FALSE; 'url'; and 'why' nothing
+ *   was queued, or '' where the panel's messages say it.
  */
 function hosting_migrate_platform_queue($site, $target_platform, $url, $platform_task_vid) {
   if (function_exists('idna_convert_encode')) {
     $url = idna_convert_encode($url);
   }
-  $task = hosting_add_task($site->nid, 'migrate', array(
-    'target_platform' => $target_platform,
-    'new_uri' => $url,
-    'new_db_server' => $site->db_server,
-  ));
+  $task = FALSE;
+  // Two lists with the same site can be sent at once. Let go when the request
+  // ends: by then the other one sees this task. Asked for twice, as a lock kept
+  // in Redis can be given to both, and only the second question tells.
+  $lock = 'hosting_migrate:' . $site->nid;
+  if (lock_acquire($lock, 60) && lock_acquire($lock, 60)) {
+    $from = db_query('SELECT rid FROM {hosting_task} WHERE vid = :vid', array(':vid' => $platform_task_vid))->fetchField();
+    $why = hosting_migrate_platform_refusal($site, $target_platform, $from);
+  }
+  else {
+    $why = t('Something else is being changed about this site at the moment.');
+  }
+  if ($why === '') {
+    $task = hosting_add_task($site->nid, 'migrate', array(
+      'target_platform' => $target_platform,
+      'new_uri' => $url,
+      'new_db_server' => $site->db_server,
+    ));
+  }
   if ($task) {
     hosting_task_log($platform_task_vid, 'success', t("Migrate task for !url created", array('!url' => $url)));
   }
   else {
-    hosting_task_log($platform_task_vid, 'warning', t("No Migrate task for !url was created", array('!url' => $url)));
+    hosting_task_log($platform_task_vid, 'warning', t("No Migrate task for !url was created", array('!url' => $url)) . ($why === '' ? '' : ': ' . $why));
   }
-  return array('task' => $task, 'url' => $url);
+  return array('task' => $task, 'url' => $url, 'why' => $why);
+}
+
+/**
+ * Why no Migrate is queued for a site of a list now, whatever its packages say.
+ *
+ * Asked when the list is made and again before each task is queued: the page
+ * can stand open for hours, and the sites go on without it.
+ *
+ * @param object $site
+ *   The site node.
+ * @param int $target_platform
+ *   The platform it is to go to.
+ * @param int $from
+ *   The platform the list is of.
+ *
+ * @return string
+ *   A sentence in plain text, or ''.
+ */
+function hosting_migrate_platform_refusal($site, $target_platform, $from) {
+  $now = db_query('SELECT s.platform, s.status, s.verified FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE n.nid = :nid', array(':nid' => $site->nid))->fetchObject();
+  if (!$now || $now->platform != $from) {
+    return t('The site is not on this platform.');
+  }
+  if ($now->status != HOSTING_SITE_ENABLED || !$now->verified) {
+    return t('The site is not enabled, or was never verified.');
+  }
+  $busy = hosting_migrate_platform_busy($site->nid);
+  if ($busy !== '') {
+    $known = hosting_available_tasks('site');
+    return t('A task of this site is waiting or running: !task.', array('!task' => isset($known[$busy]['title']) ? $known[$busy]['title'] : $busy));
+  }
+  // The task would refuse it at its start.
+  if (function_exists('hosting_tasks_extra_drupal_upgrade_left_platforms') && in_array($target_platform, hosting_tasks_extra_drupal_upgrade_left_platforms($site))) {
+    return t('This site was upgraded away from that platform: a Migrate back would put its upgraded database under the older code.');
+  }
+  return '';
+}
+
+/**
+ * The type of a task that keeps a Migrate of the same site away, or ''.
+ *
+ * Each of them moves the site or takes a copy of it. Where sites of Drupal 10
+ * and later can be upgraded, the list is that of the Upgrade.
+ */
+function hosting_migrate_platform_busy($nid) {
+  if (function_exists('hosting_tasks_extra_drupal_upgrade_busy')) {
+    return hosting_tasks_extra_drupal_upgrade_busy($nid);
+  }
+  foreach (array('migrate', 'clone', 'restore', 'backup', 'delete') as $type) {
+    if (hosting_task_outstanding($nid, $type)) {
+      return $type;
+    }
+  }
+  return '';
 }
 
 /**
@@ -298,6 +371,7 @@ function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
   $batch = &batch_get();
   $judged = hosting_migrate_platform_judge($site, $target_platform);
   $batch['form_state']['storage']['status'][$site->nid] = $judged['status'];
+  $batch['form_state']['storage']['why'][$site->nid] = $judged['why'];
   if ($judged['instance']) {
     $batch['form_state']['storage']['instance'][$site->nid] = $judged['instance'];
   }
@@ -311,29 +385,42 @@ function hosting_migrate_platform_batch($site_id, $target_platform, $context) {
  * Whether a site can go to another platform with "Migrate Sites".
  *
  * @return array
- *   'passed'; 'status' with the numbers 'error', 'missing' and 'upgrade'; and
- *   'instance', the install profile's on that platform, or 0.
+ *   'passed'; 'why' not, a sentence in plain text, or ''; 'status' with the
+ *   numbers 'error', 'missing' and 'upgrade'; and 'instance', the install
+ *   profile's on that platform, or 0.
  */
 function hosting_migrate_platform_judge($site, $target_platform) {
-  $failed = array('passed' => FALSE, 'status' => array('error' => 1, 'missing' => 0, 'upgrade' => 0), 'instance' => 0);
+  $failed = array('passed' => FALSE, 'why' => '', 'status' => array('error' => 1, 'missing' => 0, 'upgrade' => 0), 'instance' => 0);
   // A site whose Migrate task is denied by the task's own access callback
   // (a Grav or Textpattern site, where the backend refuses the task) fails
   // the evaluation here, so the batch never queues a task that can only
   // fail. The per-site dialog consults the same callback through the menu.
   if (!hosting_task_type_access($site, 'migrate')) {
+    $failed['why'] = t('This task cannot be started for this site, or not by you.');
     return $failed;
   }
   // Determine whether the install profile is available on the target platform
   $instance = hosting_migrate_profile_instance($site, $target_platform);
   if (!$instance) {
+    $failed['why'] = t('That platform does not have the install profile of the site.');
     return $failed;
   }
   $status = hosting_package_comparison($site->nid, $instance->iid, 'site', 'profile');
   $profile = node_load($site->profile);
+  // If there were no errors, this site passes and can be migrated. The
+  // hostmaster site can not be upgraded via the interface.
+  if ($status['error']) {
+    $why = format_plural((int) $status['error'], 'The database of 1 of its modules is newer than the code there.', 'The database of @count of its modules is newer than the code there.');
+  }
+  elseif ($profile->short_name == 'hostmaster') {
+    $why = t('The control panel itself cannot be moved.');
+  }
+  else {
+    $why = hosting_migrate_platform_refusal($site, $target_platform, $site->platform);
+  }
   return array(
-    // If there were no errors, this site passes and can be migrated. The
-    // hostmaster site can not be upgraded via the interface.
-    'passed' => !$status['error'] && $profile->short_name != 'hostmaster',
+    'passed' => $why === '',
+    'why' => $why,
     'status' => $status,
     'instance' => $instance->iid,
   );

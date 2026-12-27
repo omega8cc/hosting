@@ -312,6 +312,7 @@ function hosting_api_whole_move_read($request) {
     $sites[] = array(
       'site' => array('nid' => (int) $row->nid, 'name' => hosting_api_text($row->title)),
       'may' => $judged['passed'],
+      'why' => $judged['why'] === '' ? NULL : $judged['why'],
       'upgrades' => (int) $judged['status']['upgrade'],
       'warnings' => (int) $judged['status']['missing'],
       'errors' => (int) $judged['status']['error'],
@@ -394,7 +395,7 @@ function hosting_api_whole_move_start($request) {
         $queued++;
         continue;
       }
-      $why = $said ? implode(' ', $said) : 'The panel did not queue it.';
+      $why = $done['why'] !== '' ? $done['why'] : ($said ? implode(' ', $said) : 'The panel did not queue it.');
     }
     $left_out[] = array(
       'site' => $site && $site->type === 'site' && node_access('view', $site) ? hosting_api_reference($nid) : array('nid' => $nid, 'name' => NULL),
@@ -471,29 +472,12 @@ function hosting_api_whole_move_refusal($platform, $site, $to) {
   if ($site->platform != $platform->nid) {
     return 'The site is not on this platform.';
   }
-  if ($site->site_status != HOSTING_SITE_ENABLED || !$site->verified) {
-    return 'The site is not enabled, or was never verified.';
-  }
   // Another change of the same site goes first. Let go at the request's end.
   if (!hosting_api_try_lock('hosting_api:object:' . $site->nid)) {
     return 'Something else is being changed about this site at the moment.';
   }
-  foreach (array('delete' => 'The site is being deleted.', 'migrate' => 'A Migrate of this site is waiting or running already.') as $type => $why) {
-    if (hosting_task_outstanding($site->nid, $type)) {
-      return $why;
-    }
-  }
-  if (!hosting_task_type_access($site, 'migrate')) {
-    return 'This task cannot be started for this site, or not by you.';
-  }
   $judged = hosting_migrate_platform_judge($site, $to);
-  if ($judged['passed']) {
-    return '';
-  }
-  if (!$judged['instance']) {
-    return 'That platform does not have the install profile of the site.';
-  }
-  return format_plural((int) $judged['status']['error'], 'The database of 1 of its modules is newer than the code there.', 'The database of @count of its modules is newer than the code there.');
+  return $judged['why'];
 }
 
 /**
