@@ -102,7 +102,8 @@ function hosting_api_package_list($node, $sent) {
 }
 
 /**
- * On how many sites of a platform each of some packages is enabled.
+ * On how many sites of a platform each of some packages is enabled, as its page
+ * counts them.
  */
 function hosting_api_package_users($platform, $rows) {
   $packages = array();
@@ -112,7 +113,7 @@ function hosting_api_package_users($platform, $rows) {
   if (!$packages) {
     return array();
   }
-  return db_query('SELECT package_id, COUNT(iid) FROM {hosting_package_instance} WHERE platform = :platform AND rid <> :platform AND status = 1 AND package_id IN (:packages) GROUP BY package_id', array(
+  return db_query('SELECT package_id, COUNT(iid) FROM {hosting_package_instance} WHERE platform = :platform AND status = 1 AND package_id IN (:packages) GROUP BY package_id', array(
     ':platform' => $platform,
     ':packages' => $packages,
   ))->fetchAllKeyed();

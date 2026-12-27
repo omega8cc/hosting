@@ -20,9 +20,11 @@ module_load_include('inc', 'hosting_migrate', 'hosting_migrate.batch');
 define('HOSTING_API_WHOLE_NAMES', 100);
 
 /**
- * How many sites one call compares with another platform.
+ * How many sites one call compares with another platform, and for how many
+ * seconds it goes on: a site with many packages takes a third of one.
  */
-define('HOSTING_API_WHOLE_COMPARED', 20);
+define('HOSTING_API_WHOLE_COMPARED', 100);
+define('HOSTING_API_WHOLE_SECONDS', 3);
 
 /**
  * GET platforms/<nid>/upgrade-all: where the sites of a platform could go, how
@@ -299,7 +301,13 @@ function hosting_api_whole_move_read($request) {
   $query->fields('n', array('nid', 'title'));
   list($rows, $next) = hosting_api_page_by_name($query, array_intersect_key($sent, array('after' => TRUE)), 'n.title', 'n.nid', HOSTING_API_WHOLE_COMPARED);
   $sites = array();
+  $start = microtime(TRUE);
   foreach ($rows as $row) {
+    if ($sites && microtime(TRUE) - $start > HOSTING_API_WHOLE_SECONDS) {
+      $next = $last->nid . '-' . hosting_api_text($last->title);
+      break;
+    }
+    $last = $row;
     $judged = hosting_migrate_platform_judge(node_load($row->nid), $to);
     $sites[] = array(
       'site' => array('nid' => (int) $row->nid, 'name' => hosting_api_text($row->title)),
