@@ -104,8 +104,8 @@ function hosting_api_client_options($request) {
  */
 function hosting_api_client_internal_name($name, $rule, $length) {
   $made = preg_replace('@' . $rule['replace_pattern'] . '@', $rule['replace'], drupal_strtolower($name));
-  // Of nothing PHP 5.6 gives FALSE here, which a form takes for a field that
-  // was not sent, and says nothing of it.
+  // Of nothing PHP 5.6 gives FALSE here, which a form takes for a value, and
+  // does not say that the field is missing.
   return (string) substr($made, 0, $length);
 }
 
