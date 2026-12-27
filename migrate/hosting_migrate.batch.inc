@@ -111,7 +111,7 @@ function hosting_migrate_platform($form, $form_state, $node) {
 
       }
     }
-    if (count($form_state['storage']['passed'])) {
+    if (!empty($form_state['storage']['passed'])) {
       $form['submit'] = array(
         '#type' => 'submit',
         '#value' => t('Submit'),
