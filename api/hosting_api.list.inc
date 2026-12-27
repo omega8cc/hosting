@@ -205,7 +205,7 @@ function hosting_api_overview($request) {
   module_load_include('inc', 'hosting_api', 'hosting_api.facts');
   return array(
     'counts' => $counts,
-    'attention' => array_merge($sites && $tasks ? hosting_api_overview_failed() : array(), $sites ? array_slice(hosting_api_overview_newer(), 0, 5) : array()),
+    'attention' => array_merge($sites && $tasks ? hosting_api_overview_failed() : array(), $sites ? hosting_api_overview_newer(5) : array()),
     'recent' => $tasks ? hosting_api_overview_recent() : array(),
     'last_backup' => $sites ? hosting_api_overview_last_backup() : NULL,
     'usage' => hosting_api_overview_usage(),
@@ -316,8 +316,8 @@ function hosting_api_sites_in_state($query, $state) {
     return $query->condition('s.status', HOSTING_SITE_DISABLED);
   }
   if ($state === 'newer') {
-    module_load_include('inc', 'hosting_api', 'hosting_api.facts');
-    return hosting_api_sites_newer($query);
+    module_load_include('inc', 'hosting_api', 'hosting_api.newer');
+    return hosting_api_newer_only($query->condition('s.status', HOSTING_SITE_ENABLED));
   }
   $any = db_or();
   if ($state !== 'failed') {
@@ -383,7 +383,8 @@ function hosting_api_site_rows($rows) {
   }
   $tasks = user_access('access task logs') ? hosting_api_last_tasks($nids) : array();
   $failures = hosting_api_failures();
-  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+  module_load_include('inc', 'hosting_api', 'hosting_api.newer');
+  $newer = hosting_api_newer_of($nids);
   $sites = array();
   foreach ($rows as $row) {
     $sites[] = array(
@@ -400,7 +401,7 @@ function hosting_api_site_rows($rows) {
       'verified' => hosting_api_time($row->verified),
       'task' => isset($tasks[$row->nid]) ? $tasks[$row->nid] : NULL,
       'failed' => isset($failures[$row->nid]) ? hosting_api_failed_task(reset($failures[$row->nid])) : NULL,
-      'newer' => hosting_api_site_newer($row->nid, $row->status, $row->platform, $row->profile),
+      'newer' => $row->status == HOSTING_SITE_ENABLED && isset($newer[$row->nid]) ? $newer[$row->nid]['release'] : NULL,
       'leftover' => hosting_site_is_leftover($row->nid),
     );
   }

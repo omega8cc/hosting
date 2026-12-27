@@ -174,6 +174,75 @@ function hosting_api_schema() {
       'created' => array('created'),
     ),
   );
+  $schema['hosting_api_newer'] = array(
+    'description' => 'Where the Upgrade of the panel could take each site, and most sites of each platform.',
+    'fields' => array(
+      'nid' => array(
+        'description' => 'The site or the platform.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'delta' => array(
+        'description' => 'The first place is 0.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'platform' => array(
+        'description' => 'The platform it could go to.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'version' => array(
+        'description' => 'The release that platform has.',
+        'type' => 'varchar',
+        'length' => 255,
+        'not null' => TRUE,
+        'default' => '',
+      ),
+    ),
+    'primary key' => array('nid', 'delta'),
+    'indexes' => array(
+      'platform' => array('platform', 'nid'),
+    ),
+  );
+  $schema['hosting_api_newer_event'] = array(
+    'description' => 'What has changed since these places were judged, and when that was.',
+    'fields' => array(
+      'id' => array(
+        'description' => 'The number of the row.',
+        'type' => 'serial',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'nid' => array(
+        'description' => 'What has changed: a site, a platform or a client. 0 for a judgement.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'created' => array(
+        'description' => 'When it changed, or the judgement began.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+      'took' => array(
+        'description' => 'How long the judgement took, in milliseconds.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+    ),
+    'primary key' => array('id'),
+    'indexes' => array(
+      'nid' => array('nid', 'created'),
+    ),
+  );
   return $schema;
 }
 
@@ -198,6 +267,40 @@ function hosting_api_update_7001() {
 }
 
 /**
+ * Add the tables that keep which sites could go to a newer release.
+ */
+function hosting_api_update_7002() {
+  $number = array('type' => 'int', 'unsigned' => TRUE, 'not null' => TRUE);
+  if (!db_table_exists('hosting_api_newer')) {
+    db_create_table('hosting_api_newer', array(
+      'description' => 'Where the Upgrade of the panel could take each site, and most sites of each platform.',
+      'fields' => array(
+        'nid' => $number,
+        'delta' => $number,
+        'platform' => $number,
+        'version' => array('type' => 'varchar', 'length' => 255, 'not null' => TRUE, 'default' => ''),
+      ),
+      'primary key' => array('nid', 'delta'),
+      'indexes' => array('platform' => array('platform', 'nid')),
+    ));
+  }
+  if (!db_table_exists('hosting_api_newer_event')) {
+    db_create_table('hosting_api_newer_event', array(
+      'description' => 'What has changed since these places were judged, and when that was.',
+      'fields' => array(
+        'id' => array('type' => 'serial') + $number,
+        'nid' => $number + array('default' => 0),
+        'created' => array('type' => 'int', 'not null' => TRUE, 'default' => 0),
+        'took' => $number + array('default' => 0),
+      ),
+      'primary key' => array('id'),
+      'indexes' => array('nid' => array('nid', 'created')),
+    ));
+  }
+  cache_clear_all('hosting_api:successors', 'cache');
+}
+
+/**
  * Implements hook_enable().
  *
  * Drupal keeps the "page not found" it gave for an address of this module
@@ -210,8 +313,11 @@ function hosting_api_enable() {
 /**
  * Implements hook_disable().
  *
- * Nobody is signed in when the module is enabled again.
+ * Nobody is signed in when the module is enabled again, and which sites could
+ * go to a newer release is judged afresh then: nothing is noted meanwhile.
  */
 function hosting_api_disable() {
-  db_delete('hosting_api_token')->execute();
+  foreach (array_filter(array('hosting_api_token', 'hosting_api_newer', 'hosting_api_newer_event'), 'db_table_exists') as $table) {
+    db_delete($table)->execute();
+  }
 }

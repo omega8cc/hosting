@@ -10,6 +10,7 @@ module_load_include('inc', 'hosting_api', 'hosting_api.list');
 module_load_include('inc', 'hosting_api', 'hosting_api.site');
 module_load_include('inc', 'hosting_api', 'hosting_api.task');
 module_load_include('inc', 'hosting_api', 'hosting_api.static');
+module_load_include('inc', 'hosting_api', 'hosting_api.newer');
 
 /**
  * The rest of what the interface says of a site to a person who sees it.
@@ -34,7 +35,7 @@ function hosting_api_site_more($site) {
     'git' => hosting_api_site_git($site),
     'civicrm' => hosting_api_site_civicrm($site),
     'updates' => $updates === '' ? NULL : $updates,
-    'newer' => hosting_api_site_newer($site->nid, $site->site_status, $site->platform, $site->profile),
+    'newer' => hosting_api_site_newer($site->nid, $site->site_status),
     'leftover' => hosting_site_is_leftover($site->nid),
     'static_copy' => hosting_api_static_facts($site),
     'remove_record' => $removable,
@@ -208,95 +209,37 @@ function hosting_api_remove_record($request) {
 /**
  * The newer release a site could go to, or NULL.
  */
-function hosting_api_site_newer($nid, $status, $platform, $profile) {
-  if ($status != HOSTING_SITE_ENABLED || hosting_site_is_leftover($nid)) {
+function hosting_api_site_newer($nid, $status) {
+  if ($status != HOSTING_SITE_ENABLED) {
     return NULL;
   }
-  $newer = hosting_api_newer_releases();
-  return isset($newer[$platform][$profile]) ? $newer[$platform][$profile] : NULL;
+  $newer = hosting_api_newer_of(array($nid));
+  return $newer ? $newer[$nid]['release'] : NULL;
 }
 
 /**
- * The newer release that stands ready for the sites of each platform.
- *
- * As the list of platforms says it, for those of one profile together.
- *
- * @return array
- *   Releases, keyed by platform and by profile.
+ * For the overview: how many sites could go to which newer release, for the
+ * releases most of them could go to.
  */
-function hosting_api_newer_releases() {
-  module_load_include('inc', 'hosting_api', 'hosting_api.platform');
-  $newer = array();
-  foreach (hosting_api_platform_newer() as $platform => $facts) {
-    foreach ($facts['sites'] as $profile => $release) {
-      $newer[$platform][$profile] = hosting_api_text($release);
-    }
+function hosting_api_overview_newer($most) {
+  $query = hosting_api_newer_only(hosting_api_sites_query()->condition('s.status', HOSTING_SITE_ENABLED));
+  $nids = $query->fields('n', array('nid'))->orderBy('n.nid', 'DESC')->execute()->fetchCol();
+  $newer = hosting_api_newer_of($nids);
+  $sites = array();
+  foreach ($nids as $nid) {
+    $sites[$newer[$nid]['release']][] = $nid;
   }
-  return $newer;
-}
-
-
-/**
- * Leaves in a query of sites those that could go to a newer release.
- *
- * @param string|null $release
- *   This one alone.
- */
-function hosting_api_sites_newer($query, $release = NULL) {
-  $any = db_or();
-  $some = FALSE;
-  foreach (hosting_api_newer_releases() as $platform => $profiles) {
-    foreach ($profiles as $profile => $best) {
-      if ($release === NULL || (string) $release === $best) {
-        $any->condition(db_and()->condition('s.platform', $platform)->condition('s.profile', $profile));
-        $some = TRUE;
-      }
-    }
-  }
-  if (!$some) {
-    return $query->where('1 = 0');
-  }
-  $query->condition('s.status', HOSTING_SITE_ENABLED)->condition($any);
-  // Leftovers are marked by a variable each.
-  $leftovers = array();
-  foreach (preg_grep('/^hosting_leftover_site_[0-9]+$/D', array_keys($GLOBALS['conf'])) as $name) {
-    $nid = (int) substr($name, strlen('hosting_leftover_site_'));
-    if (hosting_site_is_leftover($nid)) {
-      $leftovers[] = $nid;
-    }
-  }
-  if ($leftovers) {
-    $query->condition('n.nid', $leftovers, 'NOT IN');
-  }
-  return $query;
-}
-
-/**
- * For the overview: how many sites could go to which newer release.
- */
-function hosting_api_overview_newer() {
-  $releases = array();
-  foreach (hosting_api_newer_releases() as $profiles) {
-    foreach ($profiles as $release) {
-      $releases[$release] = $release;
-    }
-  }
+  uksort($sites, function ($a, $b) use ($sites) {
+    return count($sites[$a]) === count($sites[$b]) ? version_compare($b, $a) : count($sites[$b]) - count($sites[$a]);
+  });
   $attention = array();
-  foreach ($releases as $release) {
-    $query = hosting_api_sites_newer(hosting_api_sites_query(), $release);
-    $count = hosting_api_count($query);
-    if (!$count) {
-      continue;
-    }
+  foreach (array_slice($sites, 0, $most, TRUE) as $release => $some) {
     $latest = array();
-    foreach ($query->fields('n', array('nid'))->orderBy('n.nid', 'DESC')->range(0, 3)->execute()->fetchCol() as $nid) {
+    foreach (array_slice($some, 0, 3) as $nid) {
       $latest[] = array('site' => hosting_api_reference($nid));
     }
-    $attention[] = array('why' => 'newer', 'release' => $release, 'count' => $count, 'latest' => $latest);
+    $attention[] = array('why' => 'newer', 'release' => (string) $release, 'count' => count($some), 'latest' => $latest);
   }
-  usort($attention, function ($a, $b) {
-    return $a['count'] === $b['count'] ? version_compare($b['release'], $a['release']) : $b['count'] - $a['count'];
-  });
   return $attention;
 }
 
