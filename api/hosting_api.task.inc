@@ -1052,9 +1052,7 @@ function hosting_api_task_offer($fields, $controls) {
  */
 function hosting_api_task_words($text) {
   $text = trim(preg_replace('/\s+/', ' ', hosting_api_plain($text)));
-  // An address keeps neither the login in front of its host nor what stands
-  // behind a question mark.
-  $text = preg_replace(array('#(://)\S*@#', '#(://[^\s?]+\?)[^\s,]+#'), array('$1***@', '$1***'), $text);
+  $text = hosting_api_hide_in_addresses($text);
   return preg_replace('#(?<![\w.:/~-])/(?:data|home|opt|root|var)/(?:[^\s/]+/)*#', '.../', $text);
 }
 

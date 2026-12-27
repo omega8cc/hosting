@@ -142,6 +142,31 @@ function hosting_api_read_task($request) {
 }
 
 /**
+ * A text without what signs in, in the addresses it holds.
+ *
+ * That is a login in front of the host, and all behind a question mark, where
+ * tokens stand: up to the next space, as a query can hold any other sign. A sign
+ * that closes the sentence around an address stays.
+ */
+function hosting_api_hide_in_addresses($text) {
+  return preg_replace_callback('#://(\S+)#', function ($found) {
+    $address = rtrim($found[1], '.,;:!?)]}>"\'');
+    $closing = (string) substr($found[1], strlen($address));
+    $at = strrpos($address, '@');
+    $query = strpos($address, '?');
+    if ($at !== FALSE && $query !== FALSE && $at > $query) {
+      // Which of the two it belongs to nobody can tell.
+      return '://***' . $closing;
+    }
+    if ($at !== FALSE) {
+      $address = '***' . substr($address, $at);
+      $query = strpos($address, '?');
+    }
+    return '://' . ($query === FALSE ? $address : substr($address, 0, $query + 1) . '***') . $closing;
+  }, $text);
+}
+
+/**
  * GET tasks/<nid>/log: what a task wrote, from the line after "after" on.
  *
  * The run the task page shows, with the kinds of lines that page shows. It is
@@ -173,8 +198,7 @@ function hosting_api_read_task_log($request) {
       'line' => (int) $row->lid,
       'type' => hosting_api_text($row->type),
       'time' => (int) $row->timestamp,
-      // The address of a repository can have a login in it.
-      'text' => preg_replace('#(://)\S*@#', '$1***@', hosting_api_plain($row->message)),
+      'text' => hosting_api_hide_in_addresses(hosting_api_plain($row->message)),
     );
   }
   return array(
