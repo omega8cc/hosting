@@ -134,7 +134,7 @@ function hosting_api_platform_edit($request) {
 function hosting_api_platform_webhook($request) {
   module_load_include('inc', 'hosting_api', 'hosting_api.facts');
   $platform = hosting_api_node($request['args'][0], 'platform');
-  if (hosting_api_is_panel_platform($platform) || !hosting_api_page_is_open('node/' . $platform->nid . '/edit')) {
+  if (!hosting_api_platform_is_open($platform)) {
     hosting_api_refuse('not_allowed');
   }
   $controls = hosting_api_form_look('platform_node_form', array(clone $platform));
@@ -622,13 +622,20 @@ function hosting_api_platform_field($platform, $name) {
 }
 
 /**
+ * Whether this person may change a platform. Nobody changes the panel's own.
+ */
+function hosting_api_platform_is_open($platform) {
+  return !hosting_api_is_panel_platform($platform) && hosting_api_page_is_open('node/' . $platform->nid . '/edit');
+}
+
+/**
  * What a person may change of a platform, with the revision an edit sends back.
  *
  * @return array|null
  *   NULL for who may change nothing of it.
  */
 function hosting_api_platform_editable($platform) {
-  if (hosting_api_is_panel_platform($platform) || !hosting_api_page_is_open('node/' . $platform->nid . '/edit')) {
+  if (!hosting_api_platform_is_open($platform)) {
     return NULL;
   }
   return array('revision' => hosting_api_platform_revision($platform), 'fields' => hosting_api_platform_offer($platform));
