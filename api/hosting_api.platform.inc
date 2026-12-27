@@ -18,6 +18,11 @@ module_load_include('inc', 'hosting_api', 'hosting_api.list');
 module_load_include('inc', 'hosting_api', 'hosting_api.newer');
 
 /**
+ * How long one call goes on taking records out of the panel, in seconds.
+ */
+define('HOSTING_API_RECORD_SECONDS', 10);
+
+/**
  * GET platforms: the platforms this person may see, by name.
  */
 function hosting_api_platform_list($request) {
@@ -141,8 +146,13 @@ function hosting_api_platform_webhook($request) {
 }
 
 /**
- * POST platforms/<nid>/remove-record: takes the record of a platform that is
- * deleted out of the panel.
+ * POST platforms/<nid>/remove-record: takes the record of a deleted platform out
+ * of the panel.
+ *
+ * With it go its tasks, and the records of the sites that were deleted on it,
+ * each with its own: one by one, as the panel's form does. Of many this call
+ * does what it can in its time and says how many are left, and the same call
+ * again goes on.
  */
 function hosting_api_platform_remove_record($request) {
   $platform = hosting_api_node($request['args'][0], 'platform');
@@ -154,12 +164,23 @@ function hosting_api_platform_remove_record($request) {
     hosting_api_refuse('not_allowed', $state['why']);
   }
   hosting_api_check_confirm($request['body'], $platform->title);
+  $end = microtime(TRUE) + HOSTING_API_RECORD_SECONDS;
+  $sites = hosting_api_platform_record_sites($platform->nid);
+  // The tasks first: a site or platform without them goes at once.
+  $nids = array_merge(db_query('SELECT DISTINCT nid FROM {hosting_task} WHERE rid IN (:nids)', array(':nids' => array_merge(array($platform->nid), $sites)))->fetchCol(), $sites);
+  foreach ($nids as $i => $nid) {
+    if (microtime(TRUE) >= $end) {
+      drupal_get_messages();
+      return array('object' => $platform->nid, 'task' => 0, 'data' => array('removed' => FALSE, 'left' => count($nids) - $i));
+    }
+    node_delete($nid);
+  }
   module_load_include('inc', 'node', 'node.pages');
   hosting_api_form_submit('node_delete_confirm', array($platform), array(), t('Delete'), array(), array());
   if (db_query('SELECT nid FROM {node} WHERE nid = :nid', array(':nid' => $platform->nid))->fetchField()) {
     throw new Exception('The delete form removed no platform and gave no reason.');
   }
-  return array('object' => $platform->nid, 'task' => 0, 'data' => array('removed' => TRUE));
+  return array('object' => $platform->nid, 'task' => 0, 'data' => array('removed' => TRUE, 'left' => 0));
 }
 
 /**
@@ -688,7 +709,25 @@ function hosting_api_platform_record($platform) {
     return NULL;
   }
   $why = hosting_node_delete_refusal($platform);
-  return array('open' => $why === FALSE, 'why' => $why === FALSE ? NULL : hosting_api_form_words($why));
+  $sites = hosting_api_platform_record_sites($platform->nid);
+  if ($why === FALSE && $sites && db_query('SELECT COUNT(*) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status <> :deleted AND s.nid IN (:nids)', array(':deleted' => HOSTING_SITE_DELETED, ':nids' => $sites))->fetchField()) {
+    // An older revision of a site names the platform it was on then. The panel
+    // would take the record of that site along.
+    $why = 'A site that still exists was on this platform once, and its record would go as well.';
+  }
+  return array(
+    'open' => $why === FALSE,
+    'why' => $why === FALSE ? NULL : hosting_api_form_words($why),
+    // Records of deleted sites that go along.
+    'sites' => count($sites),
+  );
+}
+
+/**
+ * The sites whose records the panel takes along with that of a platform.
+ */
+function hosting_api_platform_record_sites($nid) {
+  return array_map('intval', db_query('SELECT DISTINCT nid FROM {hosting_site} WHERE platform = :nid ORDER BY nid', array(':nid' => $nid))->fetchCol());
 }
 
 /**
