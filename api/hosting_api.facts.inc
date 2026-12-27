@@ -92,7 +92,8 @@ function hosting_api_site_git($site) {
     return !empty($site->git[$name]) ? hosting_api_text($site->git[$name]) : NULL;
   };
   $address = hosting_api_git_address($site->git['repo_url']);
-  $pull = module_exists('hosting_git_pull') ? _hosting_git_pull_record($site->nid) : FALSE;
+  // When a task ran is for who may list tasks.
+  $pull = module_exists('hosting_git_pull') && user_access('access task logs') ? _hosting_git_pull_record($site->nid) : FALSE;
   return array(
     'repository' => $address === NULL ? NULL : hosting_api_text($address),
     // There is a login in it.
