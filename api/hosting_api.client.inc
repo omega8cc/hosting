@@ -814,7 +814,8 @@ function hosting_api_form_offer($fields, $controls) {
 }
 
 /**
- * An address as it may be told: not one with a login in it.
+ * An address as it may be told: not one with a login in it, nor one with
+ * anything behind a question mark, where tokens stand.
  *
  * @return array
  *   - value: the address, or NULL.
@@ -823,7 +824,7 @@ function hosting_api_form_offer($fields, $controls) {
 function hosting_api_address($address) {
   $address = (string) $address;
   // "git@host:project" names a user everybody has, and no password.
-  $plain = strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address);
+  $plain = strpos($address, '?') === FALSE && (strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address));
   return array('value' => $address !== '' && $plain ? hosting_api_text($address) : NULL, 'hidden' => $address !== '' && !$plain);
 }
 

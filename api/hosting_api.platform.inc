@@ -543,6 +543,7 @@ function hosting_api_platform_facts($platform) {
     'newer_platform' => isset($newer[$platform->nid]) ? hosting_api_reference($newer[$platform->nid]['nid']) : NULL,
     'web_server' => $server ? $server['name'] : NULL,
     'makefile' => $makefile['value'],
+    'makefile_hidden' => $makefile['hidden'],
     'git' => hosting_api_platform_git($platform, $facts['built']),
     'composer' => $facts['built'] === 'composer' ? array(
       'project' => hosting_api_platform_field($platform, 'field_composer_project_package'),

@@ -615,8 +615,8 @@ function hosting_api_site_offer($controls) {
  * The address of a repository, or NULL when there is a login in it.
  */
 function hosting_api_git_address($address) {
-  $plain = strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address);
-  return $plain ? $address : NULL;
+  $told = hosting_api_address($address);
+  return $told['hidden'] ? NULL : $address;
 }
 
 /**
