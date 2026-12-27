@@ -126,7 +126,7 @@ function hosting_api_package_users($platform, $rows) {
 function hosting_api_package_compare($request) {
   $site = hosting_api_node($request['args'][0], 'site');
   $platform = node_load($request['args'][1]);
-  $instance = $platform && $platform->type === 'platform' ? hosting_migrate_profile_instance($site, $platform->nid) : NULL;
+  $instance = $platform && $platform->type === 'platform' && module_exists('hosting_migrate') ? hosting_migrate_profile_instance($site, $platform->nid) : NULL;
   if (!$instance || !hosting_migrate_comparison_access($site, $instance->iid)) {
     // Who may take the site there need not see the page of the platform; to
     // whoever may do neither there is no such platform.

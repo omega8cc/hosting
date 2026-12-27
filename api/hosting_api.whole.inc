@@ -427,10 +427,16 @@ function hosting_api_whole_move_platform($request) {
 
 /**
  * Whether the page offers a platform to this person for the sites of another.
+ *
+ * The one the panel runs on is no place for them, whatever the page says.
  */
 function hosting_api_whole_move_is_open($platform, $to) {
   $others = function_exists('_hosting_get_allowed_platforms') ? _hosting_get_allowed_platforms() : _hosting_get_enabled_platforms();
-  return $to != $platform->nid && isset($others[$to]);
+  if ($to == $platform->nid || !isset($others[$to])) {
+    return FALSE;
+  }
+  $target = node_load($to);
+  return $target && !hosting_api_is_panel_platform($target);
 }
 
 /**

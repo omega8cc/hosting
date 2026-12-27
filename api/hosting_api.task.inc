@@ -1017,10 +1017,12 @@ function hosting_api_task_offer($fields, $controls) {
 /**
  * A text of the panel on one line, without its markup.
  *
- * Where a folder of the server is named, the last part of it is left.
+ * Where a folder of the server is named, the last part of it is left; of an
+ * address the login in it is left out, as in the log of a task.
  */
 function hosting_api_task_words($text) {
   $text = trim(preg_replace('/\s+/', ' ', hosting_api_plain($text)));
+  $text = preg_replace('#(://)\S*@#', '$1***@', $text);
   return preg_replace('#(?<![\w.:/~-])/(?:data|home|opt|root|var)/(?:[^\s/]+/)*#', '.../', $text);
 }
 

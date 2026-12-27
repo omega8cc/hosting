@@ -162,13 +162,16 @@ function hosting_api_platform_bulk($request) {
 }
 
 /**
- * The tasks the panel's list of platforms offers this person for several.
+ * The tasks this person can start on several platforms.
+ *
+ * What the panel's list of platforms offers them, of what they may start on
+ * one: the list itself asks nobody that.
  */
 function hosting_api_platform_bulk_types() {
   $types = array();
   foreach (user_access('view platform') ? array('delete', 'dlock', 'dunlock', 'lock', 'unlock', 'verify') : array() as $type) {
     // The list asks for the permission to run each action.
-    if (!module_exists('actions_permissions') || user_access('execute hosting_platform_' . $type . '_action')) {
+    if (user_access('create ' . $type . ' task') && (!module_exists('actions_permissions') || user_access('execute hosting_platform_' . $type . '_action'))) {
       $types[] = $type;
     }
   }
@@ -481,12 +484,8 @@ function hosting_api_platform_rows($rows) {
   $newer = hosting_api_platform_newer();
   $panels = hosting_api_platform_panels();
   $tasks = user_access('access task logs') ? hosting_api_last_tasks($nids) : array();
-  $sites = NULL;
-  if (user_access('view site')) {
-    $query = hosting_api_sites_query()->condition('s.platform', $nids, 'IN')->fields('s', array('platform'))->groupBy('s.platform');
-    $query->addExpression('COUNT(n.nid)', 'sites');
-    $sites = $query->execute()->fetchAllKeyed();
-  }
+  // As the panel's list counts them: every one that is there, whoever looks.
+  $sites = db_query('SELECT s.platform, COUNT(s.nid) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status <> :deleted AND s.platform IN (:nids) GROUP BY s.platform', array(':deleted' => HOSTING_SITE_DELETED, ':nids' => $nids))->fetchAllKeyed();
   $platforms = array();
   foreach ($rows as $row) {
     $nid = (int) $row->nid;
@@ -500,8 +499,7 @@ function hosting_api_platform_rows($rows) {
       'built' => $built[$nid],
       'path' => hosting_api_text($row->publish_path),
       'verified' => hosting_api_time($row->verified),
-      // Of those this person may see; NULL for who may not list sites.
-      'sites' => $sites === NULL ? NULL : (isset($sites[$nid]) ? (int) $sites[$nid] : 0),
+      'sites' => isset($sites[$nid]) ? (int) $sites[$nid] : 0,
       'newer' => isset($newer[$nid]) ? hosting_api_text($newer[$nid]['release']) : NULL,
       'drush_locked' => hosting_api_platform_drush_locked($row->publish_path),
       'panel' => isset($panels[$nid]),
