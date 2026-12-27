@@ -85,17 +85,28 @@ function hosting_api_newer_unheard($judged) {
  * of their server. One judgement at the end does for all of them, and none
  * reads the packages of a platform while they are written.
  *
- * A queue that stands still is not waited for.
+ * One that hangs is not waited for, nor one that waits in a queue that stands
+ * still. Whichever task runs, or ran last, shows that it does not: the Verify
+ * of the server itself, before the first platform.
  */
 function hosting_api_newer_verifying() {
   $tasks = "FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid INNER JOIN {hosting_platform} p ON p.nid = t.rid WHERE t.task_type = 'verify' AND ";
-  $runs = db_query_range('SELECT 1 ' . $tasks . 't.task_status = :running AND t.executed > :since', 0, 1, array(':running' => HOSTING_TASK_PROCESSING, ':since' => time() - 3600))->fetchField();
-  if ($runs) {
+  if (db_query_range('SELECT 1 ' . $tasks . 't.task_status = :running AND t.executed > :since', 0, 1, array(':running' => HOSTING_TASK_PROCESSING, ':since' => time() - 3600))->fetchField()) {
     return TRUE;
   }
-  $waits = db_query_range('SELECT 1 ' . $tasks . 't.task_status = :queued', 0, 1, array(':queued' => HOSTING_TASK_QUEUED))->fetchField();
-  return $waits && db_query_range('SELECT 1 ' . $tasks . 't.task_status NOT IN (:open) AND t.executed + t.delta > :since', 0, 1, array(
-    ':open' => array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING),
+  if (!db_query_range('SELECT 1 ' . $tasks . 't.task_status = :queued', 0, 1, array(':queued' => HOSTING_TASK_QUEUED))->fetchField()) {
+    return FALSE;
+  }
+  $any = 'FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE ';
+  foreach (db_query('SELECT t.pid, t.executed ' . $any . 't.task_status = :running', array(':running' => HOSTING_TASK_PROCESSING)) as $task) {
+    // The Migrate of a large site can take hours.
+    if ($task->executed > time() - 3600 || hosting_task_runner_alive($task->pid)) {
+      return TRUE;
+    }
+  }
+  return (bool) db_query_range('SELECT 1 ' . $any . 't.task_status IN (:ended) AND t.executed > :day AND t.executed + t.delta > :since', 0, 1, array(
+    ':ended' => array(HOSTING_TASK_SUCCESS, HOSTING_TASK_ERROR, HOSTING_TASK_WARNING),
+    ':day' => time() - 86400,
     ':since' => time() - 600,
   ))->fetchField();
 }
