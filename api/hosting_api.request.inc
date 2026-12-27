@@ -259,8 +259,8 @@ function hosting_api_answer_call() {
 }
 
 /**
- * Answers a call that PHP itself has ended: out of memory or time, and before
- * PHP 7 any error in the code.
+ * Answers a call that PHP itself has ended: out of memory, and before PHP 7 any
+ * error in the code.
  *
  * Nothing it wrote stays: the database takes back what was not finished as soon
  * as the first connection goes.
