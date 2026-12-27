@@ -150,7 +150,7 @@ function hosting_api_newer_refresh() {
   $rows = hosting_api_newer_judge();
   $GLOBALS['user'] = $user;
   drupal_save_session($saving);
-  hosting_api_newer_keep($rows);
+  hosting_api_newer_keep($rows, $seen);
   db_update('hosting_api_newer_event')
     ->fields(array('took' => max(1, (int) (1000 * (microtime(TRUE) - $start)))))
     ->condition('id', $row)
@@ -312,13 +312,23 @@ function hosting_api_newer_cut($places, $kept_to) {
 
 /**
  * Puts the rows of a judgement in the place of those of the last one.
+ *
+ * But for what has changed since it began: what it says of that is over.
+ *
+ * @param array $rows
+ *   As hosting_api_newer_judge() gives them.
+ * @param array $seen
+ *   The notes that were there when it began.
  */
-function hosting_api_newer_keep($rows) {
+function hosting_api_newer_keep($rows, $seen) {
   $were = array();
   foreach (db_query('SELECT nid, platform, version FROM {hosting_api_newer} ORDER BY nid, delta') as $row) {
     $were[$row->nid][] = array('platform' => (int) $row->platform, 'version' => $row->version);
   }
   $new = array();
+  $changed = hosting_api_newer_since($seen);
+  $rows = array_diff_key($rows, $changed);
+  $were = array_diff_key($were, $changed);
   foreach ($rows as $nid => $places) {
     if (isset($were[$nid]) && $were[$nid] === $places) {
       unset($were[$nid]);
@@ -341,11 +351,30 @@ function hosting_api_newer_keep($rows) {
       }
       $insert->execute();
     }
+    // Whoever takes such a row away from here on waits for the end of this. Who
+    // did it before the row was there has noted it.
+    foreach (array_chunk(array_keys(array_intersect_key($new, hosting_api_newer_since($seen))), 1000) as $some) {
+      db_delete('hosting_api_newer')->condition('nid', $some, 'IN')->execute();
+    }
   }
   catch (Exception $e) {
     $transaction->rollback();
     throw $e;
   }
+}
+
+/**
+ * What has changed since a judgement began, keyed by number.
+ */
+function hosting_api_newer_since($seen) {
+  $changed = array();
+  $seen = array_flip($seen);
+  foreach (db_query('SELECT id, nid FROM {hosting_api_newer_event} WHERE nid <> 0') as $event) {
+    if (!isset($seen[$event->id])) {
+      $changed[$event->nid] = TRUE;
+    }
+  }
+  return $changed;
 }
 
 /**
