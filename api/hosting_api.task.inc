@@ -402,12 +402,12 @@ function hosting_api_task_retry($request) {
     }
   }
   hosting_api_task_check_confirm($object, $task->task_type, $task->task_args, $request['body']);
-  // The panel's button for a type is off while one of it waits or runs.
-  $waiting = hosting_task_outstanding($task->rid, $task->task_type);
-  if ($waiting) {
-    hosting_api_task_refuse_waiting(node_load($waiting));
-  }
-  return hosting_api_task_done($task->rid, hosting_task_retry_queue($task));
+  // One that was asked nothing is folded into the same one that waits, any other
+  // is a task of its own, as on the task's page.
+  $waiting = empty($task->task_args) ? hosting_task_queued_nid($task->rid, $task->task_type) : 0;
+  $new = hosting_task_retry_queue($task);
+  $folded = $waiting && is_object($new) && $new->nid == $waiting;
+  return hosting_api_task_done($task->rid, $new, $folded ? 'already_queued' : 'queued');
 }
 
 /**
