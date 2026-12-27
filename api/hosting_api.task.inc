@@ -412,8 +412,9 @@ function hosting_api_task_retry($request) {
   $fields = isset($types[$task->task_type]) ? $types[$task->task_type] : array();
   $target = isset($task->task_args['target_platform']) ? $task->task_args['target_platform'] : NULL;
   if ($target !== NULL && isset($fields['target_platform']) && $fields['target_platform'][1] !== 'upgrade') {
+    $panels = hosting_api_platform_panels();
     $open = $fields['target_platform'][1] === 'platform' ? hosting_site_platform_is_open(node_load($target), $GLOBALS['user']) : hosting_migrate_target_is_offered($object, $target);
-    if (!$open) {
+    if (!$open || isset($panels[$target])) {
       hosting_api_refuse('not_allowed', 'The platform this task was for is not open to this site and to you now. Start a new one.');
     }
   }
@@ -465,7 +466,8 @@ function hosting_api_task_targets($request) {
   // Left behind by an upgrade: a move back would put the new database under
   // the old code.
   $left = function_exists('hosting_tasks_extra_drupal_upgrade_left_platforms') ? hosting_tasks_extra_drupal_upgrade_left_platforms($site) : array();
-  $targets = hosting_migrate_targets($site);
+  // The platform the panel runs on is no place for a site.
+  $targets = array_diff_key(hosting_migrate_targets($site), hosting_api_platform_panels());
   hosting_api_read_objects(array_keys($targets));
   $platforms = array();
   foreach ($targets as $nid => $target) {
@@ -745,6 +747,11 @@ function hosting_api_task_values($sent, $fields) {
  *   The task in the queue, or FALSE when the panel queued none.
  */
 function hosting_api_task_submit($node, $type, $sent, $fields) {
+  $to = isset($sent['target_platform']) && $sent['target_platform'] !== 'build' ? $sent['target_platform'] : 0;
+  $panels = hosting_api_platform_panels();
+  if (isset($panels[$to])) {
+    hosting_api_refuse('invalid', '', array('arguments.target_platform' => 'This site cannot go to the platform you have chosen. Please choose one from the list.'));
+  }
   $known = hosting_available_tasks($node->type);
   $values = hosting_api_task_values($sent, $fields);
   if ($type === 'static_cutover') {

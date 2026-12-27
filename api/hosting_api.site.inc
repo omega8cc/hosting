@@ -9,6 +9,7 @@
  */
 
 module_load_include('inc', 'hosting_api', 'hosting_api.read');
+module_load_include('inc', 'hosting_api', 'hosting_api.client');
 
 /**
  * What a caller may send for a site, and where the site form has it.
@@ -333,10 +334,10 @@ function hosting_api_site_choose(&$sent) {
       }
     }
   }
-  $offered = hosting_site_available_options($node);
+  $offered = hosting_api_site_offered($node);
   if (!isset($sent['profile']) && $offered['profile'] && !in_array($node->profile, $offered['profile'])) {
     $node->profile = $offered['profile'][0];
-    $offered = hosting_site_available_options($node);
+    $offered = hosting_api_site_offered($node);
   }
   $choices = array(
     'profile' => $offered['profile'],
@@ -355,6 +356,15 @@ function hosting_api_site_choose(&$sent) {
     }
   }
   return $choices;
+}
+
+/**
+ * What the panel offers for a new site, without the platform it runs on.
+ */
+function hosting_api_site_offered($node) {
+  $offered = hosting_site_available_options($node);
+  $offered['platform'] = array_values(array_diff($offered['platform'], array_keys(hosting_api_platform_panels())));
+  return $offered;
 }
 
 /**
@@ -378,7 +388,7 @@ function hosting_api_site_platforms($profile, $platforms) {
   $account = user_load($GLOBALS['user']->uid);
   foreach (hosting_site_open_platforms(array_keys(hosting_get_profile_platforms($profile)), $account) as $nid) {
     if (!in_array($nid, $platforms)) {
-      $offered = hosting_site_available_options((object) array('type' => 'site', 'profile' => $profile, 'platform' => $nid));
+      $offered = hosting_api_site_offered((object) array('type' => 'site', 'profile' => $profile, 'platform' => $nid));
       if (in_array($nid, $offered['platform'])) {
         $platforms = array_merge($platforms, array_diff($offered['platform'], $platforms));
       }

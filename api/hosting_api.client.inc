@@ -548,6 +548,26 @@ function hosting_api_is_panel_platform($platform) {
 }
 
 /**
+ * The platforms the panel runs on, keyed by number.
+ *
+ * They are no place for a site, whatever a form of the panel lists.
+ */
+function hosting_api_platform_panels() {
+  $panels = &drupal_static(__FUNCTION__);
+  if (!isset($panels)) {
+    // One question for every platform: hosting_api_is_panel_platform() of each.
+    $panels = array();
+    foreach (db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid') as $row) {
+      if (rtrim($row->publish_path, '/') === DRUPAL_ROOT) {
+        $panels[$row->nid] = TRUE;
+      }
+    }
+    $panels += array_fill_keys(db_query("SELECT DISTINCT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.status <> :deleted AND p.short_name = 'hostmaster'", array(':deleted' => HOSTING_SITE_DELETED))->fetchCol(), TRUE);
+  }
+  return $panels;
+}
+
+/**
  * Who may use a platform, and which clients this person may put on its list.
  */
 function hosting_api_client_platform_facts($platform) {

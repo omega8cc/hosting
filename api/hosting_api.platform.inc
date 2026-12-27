@@ -713,24 +713,6 @@ function hosting_api_platform_place($path) {
 }
 
 /**
- * The platforms the panel runs on, keyed by number.
- */
-function hosting_api_platform_panels() {
-  $panels = &drupal_static(__FUNCTION__);
-  if (!isset($panels)) {
-    // One question for every platform: hosting_api_is_panel_platform() of each.
-    $panels = array();
-    foreach (db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid') as $row) {
-      if (rtrim($row->publish_path, '/') === DRUPAL_ROOT) {
-        $panels[$row->nid] = TRUE;
-      }
-    }
-    $panels += array_fill_keys(db_query("SELECT DISTINCT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.status <> :deleted AND p.short_name = 'hostmaster'", array(':deleted' => HOSTING_SITE_DELETED))->fetchCol(), TRUE);
-  }
-  return $panels;
-}
-
-/**
  * The release of the system on each platform, as its last Verify found it.
  */
 function hosting_api_platform_releases($nids) {
