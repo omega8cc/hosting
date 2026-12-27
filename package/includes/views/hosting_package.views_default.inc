@@ -134,6 +134,7 @@ function hosting_package_views_default_views() {
     'platform' => 'platform',
     'site' => 'site',
   );
+  $handler->display->display_options['arguments']['rid']['validate_options']['access'] = TRUE;
   /* Filter criterion: Hosting Package: Type */
   $handler->display->display_options['filters']['package_type']['id'] = 'package_type';
   $handler->display->display_options['filters']['package_type']['table'] = 'hosting_package';
@@ -261,6 +262,7 @@ function hosting_package_views_default_views() {
     'platform' => 'platform',
     'site' => 'site',
   );
+  $handler->display->display_options['arguments']['rid']['validate_options']['access'] = TRUE;
   $handler->display->display_options['defaults']['filter_groups'] = FALSE;
   $handler->display->display_options['defaults']['filters'] = FALSE;
   /* Filter criterion: Content: Title */
