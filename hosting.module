@@ -1697,15 +1697,19 @@ function hosting_form_node_admin_content_alter(&$form, &$form_state) {
 }
 
 /**
- * Validate handler: the content list changes nothing that is the host's, and
- * deletes only what the node's own delete would.
+ * Validate handler: the content list changes nothing that is the host's,
+ * deletes only what the node's own delete would, and unpublishes nothing the
+ * panel needs published.
  */
 function hosting_node_admin_content_validate($form, &$form_state) {
   $nids = !empty($form_state['values']['nodes']) ? array_keys(array_filter($form_state['values']['nodes'])) : array();
-  $delete = isset($form_state['values']['operation']) && $form_state['values']['operation'] == 'delete';
+  $operation = isset($form_state['values']['operation']) ? $form_state['values']['operation'] : '';
   foreach ($nids ? node_load_multiple($nids) : array() as $node) {
-    if ($delete) {
+    if ($operation == 'delete') {
       $reason = hosting_node_delete_refusal($node, $nids);
+    }
+    elseif ($operation == 'unpublish') {
+      $reason = hosting_node_unpublish_refusal($node);
     }
     else {
       $reason = hosting_host_keeps_record($node) ? hosting_host_keeps_message($node) : FALSE;
@@ -1793,6 +1797,45 @@ function hosting_node_delete_refusal($node, $together = array()) {
     if (function_exists('hosting_client_platforms_refusal')) {
       return hosting_client_platforms_refusal($node, $together);
     }
+  }
+  if ($node->type == 'package' && function_exists('hosting_package_is_used') && hosting_package_is_used($node->nid)) {
+    return t('Package %name cannot be deleted: a platform or a site uses it. A Verify writes it down again under another number, and a site whose install profile it was can be neither moved nor cloned any more. The panel itself removes the packages that nothing uses.', array('%name' => $node->title));
+  }
+  return FALSE;
+}
+
+/**
+ * The reason a node may not be unpublished, if any.
+ *
+ * The panel offers what is published, and publishes nothing again by itself.
+ *
+ * @param object $node
+ *   A loaded node.
+ *
+ * @return string|false
+ *   The reason for the person unpublishing, or FALSE when it may be done.
+ */
+function hosting_node_unpublish_refusal($node) {
+  if (empty($node->type)) {
+    return FALSE;
+  }
+  if (hosting_host_keeps_record($node)) {
+    return hosting_host_keeps_message($node);
+  }
+  if (empty($node->status)) {
+    return FALSE;
+  }
+  if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED') && isset($node->platform_status) && $node->platform_status != HOSTING_PLATFORM_DELETED) {
+    return t('Platform %name cannot be unpublished: it would leave the list of platforms, and be offered neither for a new site nor for one that moves. To keep new sites off it, lock it.', array('%name' => $node->title));
+  }
+  if ($node->type == 'site' && defined('HOSTING_SITE_DELETED') && isset($node->site_status) && $node->site_status != HOSTING_SITE_DELETED) {
+    return t('Site %name cannot be unpublished: it would leave the list of sites and go on working. To take it off the web, disable it.', array('%name' => $node->title));
+  }
+  if ($node->type == 'client') {
+    return t('Client %name cannot be unpublished: its sites and its people would go on as before, and it could not be put on the list of a platform any more.', array('%name' => $node->title));
+  }
+  if ($node->type == 'package' && function_exists('hosting_package_is_used') && hosting_package_is_used($node->nid)) {
+    return t('Package %name cannot be unpublished: a platform or a site uses it, and an install profile that is not published is offered neither for a new site nor for one that moves.', array('%name' => $node->title));
   }
   return FALSE;
 }

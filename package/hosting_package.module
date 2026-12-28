@@ -368,6 +368,22 @@ function hosting_nodeapi_package_delete_revision(&$node) {
 }
 
 /**
+ * Whether a platform or a site needs the record of a package.
+ *
+ * An instance names it, or a site that is not deleted has it as its install
+ * profile: that number stays with the site, and no Verify writes it again.
+ *
+ * @param int $nid
+ *   The nid of the package.
+ *
+ * @return bool
+ */
+function hosting_package_is_used($nid) {
+  return db_query_range('SELECT i.iid FROM {hosting_package_instance} i WHERE i.package_id = :nid', 0, 1, array(':nid' => $nid))->fetchField()
+    || (defined('HOSTING_SITE_DELETED') && db_query_range('SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.profile = :nid AND s.status <> :deleted', 0, 1, array(':nid' => $nid, ':deleted' => HOSTING_SITE_DELETED))->fetchField());
+}
+
+/**
  * Implements hook_delete().
  */
 function hosting_package_delete($node) {
