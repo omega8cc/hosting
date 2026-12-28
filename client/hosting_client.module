@@ -897,10 +897,12 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
   $clients = isset($node->clients) ? $node->clients : array();
   if (count($clients)) {
     foreach ($clients as $client) {
-      $client_node = hosting_get_client($client);
+      $client_node = node_load($client);
+      // A client deleted before its lines went with it is still on the list,
+      // and keeps the platform closed until it is taken off here.
       $form['names'][$client] = array(
         '#type' => 'markup',
-        '#value' => l($client_node->title, 'node/' . $client),
+        '#value' => $client_node && $client_node->type == 'client' ? l($client_node->title, 'node/' . $client) : t('Deleted client (@number)', array('@number' => $client)),
       );
       // Remove the label for the checkbox.
       $clients[$client] = '';
@@ -1225,22 +1227,73 @@ function hosting_client_autocomplete($type, $keyword) {
 }
 
 /**
+ * The reason a client may not be deleted while platforms are kept for it.
+ *
+ * A platform whose list is empty is open to every client. Whoever deletes a
+ * client is not asked about that, so the list is settled first.
+ *
+ * @param object $node
+ *   A loaded client node.
+ * @param array $together
+ *   The nids of all the nodes that go in the same delete, if there are more.
+ *
+ * @return string|false
+ *   The reason, or FALSE when another client stays on each of its lists.
+ */
+function hosting_client_platforms_refusal($node, $together = array()) {
+  // Nobody can open the list of a deleted platform, and nobody is offered one.
+  $platforms = array_values(db_query("SELECT DISTINCT n.nid, n.title FROM {hosting_platform_client_access} a INNER JOIN {hosting_platform} p ON p.nid = a.pid INNER JOIN {node} n ON n.vid = p.vid WHERE a.cid = :nid AND p.status <> :deleted AND NOT EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:going)) ORDER BY n.title, n.nid", array(
+    ':nid' => $node->nid,
+    ':deleted' => HOSTING_PLATFORM_DELETED,
+    ':going' => array_merge(array($node->nid), $together),
+  ))->fetchAllKeyed());
+  if (!$platforms) {
+    return FALSE;
+  }
+  $all = count($platforms);
+  $which = implode(', ', array_map('drupal_placeholder', array_slice($platforms, 0, 3)));
+  if ($all > 3) {
+    $which = t('!platforms and @more', array('!platforms' => $which, '@more' => format_plural($all - 3, '1 more', '@count more')));
+  }
+  return format_plural($all,
+    'Client %name cannot be deleted: platform !platforms is kept for it, and no other client would be left on its list. On the Clients tab of the platform, put another client on the list first, or take this one off it, which opens the platform to every client.',
+    'Client %name cannot be deleted: platforms !platforms are kept for it, and no other client would be left on their lists. On the Clients tab of each platform, put another client on the list first, or take this one off it, which opens the platform to every client.',
+    array('%name' => $node->title, '!platforms' => $which));
+}
+
+/**
  * Take clients off the lists of the platforms kept for them.
  *
  * A platform whose list is empty then is open to every client, as one that
- * never had a list. A line left behind would keep it closed to all of them.
+ * never had a list.
  *
  * @param array $clients
  *   The nids of the clients, not empty.
+ * @param array $platforms
+ *   The nids of the platforms, or NULL for every one that has them on its list.
  */
-function hosting_client_leave_platforms($clients) {
-  $platforms = db_query('SELECT DISTINCT pid FROM {hosting_platform_client_access} WHERE cid IN (:clients)', array(':clients' => $clients))->fetchCol();
-  db_delete('hosting_platform_client_access')
-    ->condition('cid', $clients, 'IN')
-    ->execute();
-  // Who sees a platform and its tasks follows.
-  foreach ($platforms as $platform) {
-    hosting_client_write_access($platform);
+function hosting_client_leave_platforms($clients, $platforms = NULL) {
+  if (!isset($platforms)) {
+    $platforms = db_query('SELECT DISTINCT pid FROM {hosting_platform_client_access} WHERE cid IN (:clients)', array(':clients' => $clients))->fetchCol();
+  }
+  if (!$platforms) {
+    return;
+  }
+  // Without its lines nothing tells which access rows are still to be written.
+  $transaction = db_transaction();
+  try {
+    db_delete('hosting_platform_client_access')
+      ->condition('cid', $clients, 'IN')
+      ->condition('pid', $platforms, 'IN')
+      ->execute();
+    // Who sees a platform and its tasks follows.
+    foreach ($platforms as $platform) {
+      hosting_client_write_access($platform);
+    }
+  }
+  catch (Exception $e) {
+    $transaction->rollback();
+    throw $e;
   }
 }
 
@@ -1254,7 +1307,8 @@ function hosting_client_node_delete($node) {
       ->execute();
   }
   if ($node->type == 'client') {
-    // A platform kept for it alone is open to every client again.
+    // Its lines go with it. A client a platform is kept for alone is refused
+    // before, in the forms: hosting_client_platforms_refusal().
     hosting_client_leave_platforms(array($node->nid));
     // Keep the default client live. Every client deleted in this request is
     // excluded: a bulk delete runs this hook for each node before any of

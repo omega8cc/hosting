@@ -558,9 +558,9 @@ function hosting_api_client_platform_facts($platform) {
   sort($listed);
   $clients = array();
   foreach ($listed as $nid) {
-    $client = hosting_api_reference($nid);
+    $client = hosting_api_object($nid);
     // One that is gone can still be on the list, and keeps it from being empty.
-    $clients[] = array('nid' => $nid, 'name' => $client ? $client['name'] : NULL);
+    $clients[] = array('nid' => $nid, 'name' => $client && $client['type'] === 'client' ? $client['name'] : NULL);
   }
   $query = db_select('node', 'n')
     ->fields('n', array('nid', 'title'))

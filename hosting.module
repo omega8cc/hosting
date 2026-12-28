@@ -1592,7 +1592,7 @@ function hosting_node_admin_content_validate($form, &$form_state) {
   $delete = isset($form_state['values']['operation']) && $form_state['values']['operation'] == 'delete';
   foreach ($nids ? node_load_multiple($nids) : array() as $node) {
     if ($delete) {
-      $reason = hosting_node_delete_refusal($node);
+      $reason = hosting_node_delete_refusal($node, $nids);
     }
     else {
       $reason = hosting_host_keeps($node) ? hosting_host_keeps_message($node) : FALSE;
@@ -1635,11 +1635,13 @@ function hosting_node_delete_refused_validate($form, &$form_state) {
  *
  * @param object $node
  *   A loaded node.
+ * @param array $together
+ *   The nids of all the nodes that go in the same delete, if there are more.
  *
  * @return string|false
  *   The reason for the person deleting, or FALSE when the delete may go.
  */
-function hosting_node_delete_refusal($node) {
+function hosting_node_delete_refusal($node, $together = array()) {
   if (empty($node->type)) {
     return FALSE;
   }
@@ -1669,6 +1671,9 @@ function hosting_node_delete_refusal($node) {
     $sites = (int) db_query('SELECT COUNT(*) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.client = :nid AND s.status <> :deleted', array(':nid' => $node->nid, ':deleted' => HOSTING_SITE_DELETED))->fetchField();
     if ($sites) {
       return t('Client %name cannot be deleted: @sites still belong to it. Delete them, or give them to another client, first.', array('%name' => $node->title, '@sites' => format_plural($sites, '1 site', '@count sites')));
+    }
+    if (function_exists('hosting_client_platforms_refusal')) {
+      return hosting_client_platforms_refusal($node, $together);
     }
   }
   return FALSE;
