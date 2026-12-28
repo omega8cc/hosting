@@ -198,6 +198,11 @@ function hosting_menu_alter(&$items) {
     }
   }
 
+  // The link of the mail that asks once more cancels a person without a form.
+  if (isset($items['user/%user/cancel/confirm/%/%']['page callback'])) {
+    $items['user/%user/cancel/confirm/%/%']['page callback'] = 'hosting_user_cancel_confirm';
+  }
+
   // Every settings page asks for who administers hosting too: the one of the
   // clients opens to who administers clients, and the one that says who may
   // register and which role gets a new module's permissions to who administers
@@ -333,7 +338,8 @@ function hosting_form_user_multiple_cancel_confirm_alter(&$form, &$form_state) {
 }
 
 /**
- * Takes only a way the form offers.
+ * Takes only a way the form offers, and the one that deletes a person's records
+ * only where each of them may go.
  *
  * The ways are single radio buttons, whose value Drupal takes as it comes.
  */
@@ -341,7 +347,70 @@ function hosting_user_cancel_validate($form, &$form_state) {
   $way = isset($form_state['values']['user_cancel_method']) ? $form_state['values']['user_cancel_method'] : '';
   if (hosting_host_is_away() && !(is_string($way) && isset($form['user_cancel_method'][$way]['#return_value']))) {
     form_set_error('user_cancel_method', t('Only your host cancels a person this way: it takes the records of that person along.'));
+    return;
   }
+  if ($way === 'user_cancel_delete') {
+    $values = $form_state['values'];
+    $why = hosting_user_records_refusal(isset($values['accounts']) ? array_keys($values['accounts']) : array($values['_account']->uid));
+    if ($why !== FALSE) {
+      form_set_error('user_cancel_method', $why);
+    }
+  }
+}
+
+/**
+ * Page callback: user_cancel_confirm(), for whose records may all go.
+ */
+function hosting_user_cancel_confirm($account, $timestamp = 0, $hashed_pass = '') {
+  if (isset($account->data['user_cancel_method']) && $account->data['user_cancel_method'] == 'user_cancel_delete') {
+    $why = hosting_user_records_refusal(array($account->uid));
+    if ($why !== FALSE) {
+      drupal_set_message($why, 'error');
+      drupal_goto('user/' . $account->uid);
+    }
+  }
+  return user_cancel_confirm($account, $timestamp, $hashed_pass);
+}
+
+/**
+ * The reason people may not be cancelled together with their records, if any.
+ *
+ * Drupal deletes every node a person is the author of then, and asks nothing
+ * that a node's own delete asks.
+ *
+ * @param array $uids
+ *   Who is to be cancelled.
+ *
+ * @return string|false
+ *   How many of the records have to stay, the first three reasons and what to
+ *   do instead; FALSE when all of them may go.
+ */
+function hosting_user_records_refusal(array $uids) {
+  $nids = $uids ? db_query("SELECT nid FROM {node} WHERE uid IN (:uids) AND type IN ('site', 'platform', 'client', 'server') ORDER BY nid", array(':uids' => $uids))->fetchCol() : array();
+  $reasons = array();
+  $count = 0;
+  foreach (array_chunk($nids, 50) as $some) {
+    foreach (node_load_multiple($some) as $node) {
+      $reason = hosting_node_delete_refusal($node, $nids);
+      if ($reason !== FALSE) {
+        $count++;
+        if ($count <= 3) {
+          $reasons[] = $reason;
+        }
+      }
+    }
+    // One person can be the author of hundreds.
+    entity_get_controller('node')->resetCache($some);
+  }
+  if (!$count) {
+    return FALSE;
+  }
+  if ($count > 3) {
+    $reasons[] = t('and @more', array('@more' => format_plural($count - 3, '1 more', '@count more')));
+  }
+  return format_plural($count, '1 record would be deleted with the content and has to stay:', '@count records would be deleted with the content and have to stay:')
+    . theme('item_list', array('items' => $reasons))
+    . t('Choose "Disable the account and keep its content", or the way that makes the content belong to the @anonymous user: both leave the records where they are.', array('@anonymous' => variable_get('anonymous', t('Anonymous'))));
 }
 
 /**
