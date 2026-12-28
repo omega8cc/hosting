@@ -207,7 +207,9 @@ function hosting_get_hostmaster_platform_nid() {
  *
  * Known three ways: by the variable, which can be empty or out of date, by the
  * context "hostmaster", and by the panel's profile. There is one, but for a
- * record that a broken move of the panel has left.
+ * record that a broken move of the panel has left. No task removes such a
+ * record, as its Delete could meet the living panel: the host takes its folder
+ * off the server, and then the record at its own delete page.
  */
 function hosting_panel_sites() {
   $sites = &drupal_static(__FUNCTION__);
