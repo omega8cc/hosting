@@ -782,6 +782,23 @@ function hosting_nodeapi_platform_delete_revision(&$node) {
 }
 
 /**
+ * The sites whose records go along with the record of a platform.
+ *
+ * Those that stand on it by their current revision. An older revision of a
+ * site keeps the platform it was on then: a site that has moved since, alive
+ * or deleted, is not one of them.
+ *
+ * @param int $nid
+ *   The platform nid.
+ *
+ * @return array
+ *   Site nids, lowest first.
+ */
+function hosting_platform_record_sites($nid) {
+  return array_map('intval', db_query("SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.platform = :platform ORDER BY s.nid", array(':platform' => $nid))->fetchCol());
+}
+
+/**
  * Implements hook_delete().
  */
 function hosting_platform_delete($node) {
@@ -796,9 +813,8 @@ function hosting_platform_delete($node) {
 
   hosting_context_delete($node->nid);
   hosting_task_delete_related_tasks($node->nid);
-  $result = db_query("SELECT distinct nid FROM {hosting_site} WHERE platform = :platform", array(':platform' => $node->nid));
-  while ($nid = $result->fetch()) {
-    node_delete($nid->nid);
+  foreach (hosting_platform_record_sites($node->nid) as $nid) {
+    node_delete($nid);
   }
 }
 

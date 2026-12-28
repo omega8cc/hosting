@@ -149,10 +149,9 @@ function hosting_api_platform_webhook($request) {
  * POST platforms/<nid>/remove-record: takes the record of a deleted platform out
  * of the panel.
  *
- * With it go its tasks, and the records of the sites that were deleted on it,
- * each with its own: one by one, as the panel's form does. Of many this call
- * does what it can in its time and says how many are left, and the same call
- * again goes on.
+ * With it go its tasks, and the records of the sites that stand on it, each with
+ * its own: one by one, as the panel's form does. Of many this call does what it
+ * can in its time and says how many are left, and the same call again goes on.
  */
 function hosting_api_platform_remove_record($request) {
   $platform = hosting_api_node($request['args'][0], 'platform');
@@ -165,7 +164,7 @@ function hosting_api_platform_remove_record($request) {
   }
   hosting_api_check_confirm($request['body'], $platform->title);
   $end = microtime(TRUE) + HOSTING_API_RECORD_SECONDS;
-  $sites = hosting_api_platform_record_sites($platform->nid);
+  $sites = hosting_platform_record_sites($platform->nid);
   // The tasks first: a site or platform without them goes at once.
   $nids = array_merge(db_query('SELECT DISTINCT nid FROM {hosting_task} WHERE rid IN (:nids)', array(':nids' => array_merge(array($platform->nid), $sites)))->fetchCol(), $sites);
   foreach ($nids as $i => $nid) {
@@ -705,25 +704,12 @@ function hosting_api_platform_record($platform) {
     return NULL;
   }
   $why = hosting_node_delete_refusal($platform);
-  $sites = hosting_api_platform_record_sites($platform->nid);
-  if ($why === FALSE && $sites && db_query('SELECT COUNT(*) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status <> :deleted AND s.nid IN (:nids)', array(':deleted' => HOSTING_SITE_DELETED, ':nids' => $sites))->fetchField()) {
-    // An older revision of a site names the platform it was on then. The panel
-    // would take the record of that site along.
-    $why = 'A site that still exists was on this platform once, and its record would go as well.';
-  }
   return array(
     'open' => $why === FALSE,
     'why' => $why === FALSE ? NULL : hosting_api_form_words($why),
-    // Records of deleted sites that go along.
-    'sites' => count($sites),
+    // Records of sites that go along.
+    'sites' => count(hosting_platform_record_sites($platform->nid)),
   );
-}
-
-/**
- * The sites whose records the panel takes along with that of a platform.
- */
-function hosting_api_platform_record_sites($nid) {
-  return array_map('intval', db_query('SELECT DISTINCT nid FROM {hosting_site} WHERE platform = :nid ORDER BY nid', array(':nid' => $nid))->fetchCol());
 }
 
 /**
