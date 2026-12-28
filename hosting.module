@@ -283,17 +283,22 @@ function hosting_host_keeps($node) {
   if (!is_object($node) || empty($node->nid)) {
     return FALSE;
   }
-  $panel = hosting_get_hostmaster_site_nid();
+  // One question a request, however long the list that asks for each row.
+  $panels = hosting_panel_sites();
   if ($type === 'site') {
-    return $panel && $node->nid == $panel;
+    return isset($panels[$node->nid]);
   }
   if ($type === 'platform') {
     if (isset($node->publish_path) && rtrim($node->publish_path, '/') === DRUPAL_ROOT) {
       return TRUE;
     }
     // The variable hosting_own_platform names another platform on many panels.
-    $site = $panel ? node_load($panel) : FALSE;
-    return is_object($site) && !empty($site->platform) && $site->platform == $node->nid;
+    foreach (array_keys($panels) as $panel) {
+      $site = node_load($panel);
+      if (is_object($site) && !empty($site->platform) && $site->platform == $node->nid) {
+        return TRUE;
+      }
+    }
   }
   return FALSE;
 }

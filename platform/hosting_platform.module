@@ -1511,7 +1511,6 @@ function _hosting_platform_list_class($status) {
  * Implements hook_hosting_task_guarded_nodes().
  */
 function hosting_platform_hosting_task_guarded_nodes() {
-  return array(
-    hosting_get_hostmaster_platform_nid()
-  );
+  // The variable that names the panel's site can be empty or out of date.
+  return array_merge(array(hosting_get_hostmaster_platform_nid()), array_keys(hosting_panel_platforms()));
 }
