@@ -348,6 +348,102 @@ function hosting_task_take($task) {
 }
 
 /**
+ * Read the object of a task again, before the hooks that end the task.
+ *
+ * It was loaded when the task began. What a person saved on its form since
+ * then is in the database, and a hook that saved the old copy put it back
+ * without a word.
+ *
+ * @param object $task
+ *   The running task. Its "ref" is the object as it is now; "ref_begun" is
+ *   the one the task began with, "ref_read" the one read here, by which
+ *   hosting_task_ref_save() knows what the hooks have changed.
+ */
+function hosting_task_ref_read($task) {
+  if (empty($task->ref->nid)) {
+    return;
+  }
+  $now = node_load($task->ref->nid, NULL, TRUE);
+  if (is_object($now)) {
+    $task->ref_begun = $task->ref;
+    $task->ref = $now;
+    $task->ref_read = clone $now;
+  }
+}
+
+/**
+ * Save what the hooks that end a task have changed on its object.
+ *
+ * The row is locked and the object read once more, so that an edit saved a
+ * moment ago stays: only the properties a hook of this task has changed are
+ * laid on it. A hook may leave its change to the save of a later one.
+ *
+ * @param object $task
+ *   The running task; its "ref" is the saved object afterwards.
+ */
+function hosting_task_ref_save($task) {
+  if (empty($task->ref_read)) {
+    // Called outside a running task.
+    node_save($task->ref);
+    return;
+  }
+  $transaction = hosting_task_node_lock($task->ref->nid);
+  $now = node_load($task->ref->nid, NULL, TRUE);
+  if (is_object($now)) {
+    hosting_task_ref_lay($task, $now);
+    $task->ref = $now;
+  }
+  node_save($task->ref);
+  hosting_task_node_stamp($task->ref);
+  // For a hook that saves once more: what it changes from here on.
+  $task->ref_read = clone $task->ref;
+  unset($task->ref_read->no_verify);
+}
+
+/**
+ * Lay on a node what the hooks that end a task have changed on its object.
+ *
+ * A property that a hook removes is not seen: it has to be given a value.
+ */
+function hosting_task_ref_lay($task, $node) {
+  if (empty($task->ref_read)) {
+    return;
+  }
+  foreach (get_object_vars($task->ref) as $name => $value) {
+    if (!property_exists($task->ref_read, $name) || $task->ref_read->$name !== $value) {
+      $node->$name = $value;
+    }
+  }
+}
+
+/**
+ * Record that a node was changed now, not when this process began.
+ *
+ * node_save() writes the time of the request, which for a task is its start: a
+ * form opened while the task ran would then pass for a newer one, and its
+ * save would put the platform or status of before the task back.
+ */
+function hosting_task_node_stamp($node) {
+  $node->changed = time();
+  db_update('node')
+    ->fields(array('changed' => $node->changed))
+    ->condition('nid', $node->nid)
+    ->execute();
+}
+
+/**
+ * Hold the row of a node: whoever else saves it waits.
+ *
+ * @return object
+ *   The transaction, which ends with the last variable that holds it.
+ */
+function hosting_task_node_lock($nid) {
+  $transaction = db_transaction();
+  db_query('SELECT nid FROM {node} WHERE nid = :nid FOR UPDATE', array(':nid' => $nid))->fetchField();
+  return $transaction;
+}
+
+/**
  * Record this process as the runner of a task that is running.
  *
  * The final status is written only in the runner's shutdown handler, so one
@@ -445,7 +541,7 @@ function _hosting_task_create_permission($task_type, $ref_type) {
  * @see hosting_task_menu()
  */
 function hosting_task_menu_access($node, $task) {
-  if (user_access("create " . $task . " task")) {
+  if (user_access("create " . $task . " task") && !hosting_host_keeps_task($node, $task)) {
     // A static copy and its platform take only the tasks their backend has.
     if (function_exists('hosting_static_task_is_refused') && hosting_static_task_is_refused($node, $task)) {
       return FALSE;
@@ -549,7 +645,7 @@ function hosting_task_menu_access($node, $task) {
  * @return bool
  */
 function hosting_task_type_access($node, $task) {
-  if (!is_object($node)) {
+  if (!is_object($node) || hosting_host_keeps_task($node, $task)) {
     return FALSE;
   }
   $tasks = hosting_available_tasks($node->type);
@@ -785,6 +881,10 @@ function hosting_task_retry_access($node) {
   if (!is_object($node) || $node->type != 'task' || !user_access('retry failed tasks')) {
     return FALSE;
   }
+  $ref = node_load($node->rid);
+  if (hosting_host_keeps_task($ref, $node->task_type)) {
+    return FALSE;
+  }
   if (user_access('administer tasks')) {
     return TRUE;
   }
@@ -793,7 +893,6 @@ function hosting_task_retry_access($node) {
   // sites. A finished Install is never re-run this way: on a live site an
   // install that fails for any reason but "already installed" rolls the site
   // back to disabled.
-  $ref = node_load($node->rid);
   if (!is_object($ref)) {
     return FALSE;
   }
@@ -1069,6 +1168,15 @@ function hosting_add_task($nid, $type, $args = NULL, $status = HOSTING_TASK_QUEU
   // trace: refuse it, so the caller knows to queue it again.
   if (function_exists('hosting_panel_is_moving') && hosting_panel_is_moving()) {
     drupal_set_message(t('The control panel is moving to its new version: the @type task was not queued. Queue it again in a few minutes.', array('@type' => $type)), 'error');
+    return FALSE;
+  }
+
+  // The actions of the lists queue what is ticked and ask nobody's access. The
+  // web without a person (cron) is the panel's own, and so is the Verify after
+  // a save: the panel makes a server record of its own in a person's request.
+  $kept = !empty($user->uid) && $type != 'verify' ? node_load($nid) : FALSE;
+  if ($kept && hosting_host_keeps_task($kept, $type)) {
+    drupal_set_message(hosting_host_keeps_message($kept), 'error');
     return FALSE;
   }
 
@@ -1917,13 +2025,19 @@ function hosting_task_reap_orphaned_tasks() {
       continue;
     }
     $updated = db_update('hosting_task')
-      ->fields(array('task_status' => HOSTING_TASK_ERROR))
+      ->fields(array('task_status' => HOSTING_TASK_ERROR, 'delta' => max(0, $now - $row->executed)))
       ->condition('vid', $row->vid)
       ->condition('task_status', HOSTING_TASK_PROCESSING)
       ->execute();
     if ($updated) {
       hosting_task_log($row->vid, 'error', t('Task runner process @pid is gone without reporting a final status; marked failed by the queue reaper.', array('@pid' => (int) $row->pid)));
       watchdog('hosting_task', 'Reaped orphaned task node/@nid revision @vid: runner process @pid is gone.', array('@nid' => $row->nid, '@vid' => $row->vid, '@pid' => (int) $row->pid), WATCHDOG_WARNING);
+      // Not hook_hosting_task_update_status(): that one is of an end the runner
+      // has written itself, and others are stopped by it.
+      $task = node_load($row->nid, $row->vid);
+      if ($task) {
+        module_invoke_all('hosting_task_reaped', $task);
+      }
       $reaped++;
     }
   }

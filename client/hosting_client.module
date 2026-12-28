@@ -391,7 +391,9 @@ function hosting_client_form(&$node, &$form_state) {
  */
 function theme_hosting_client_form($variables) {
   $form = $variables['form'];
-  foreach (element_children($form['name'], FALSE) as $user) {
+  $rows = array();
+  // A client nobody belongs to has no names, and can be given one here.
+  foreach (isset($form['name']) ? element_children($form['name'], FALSE) : array() as $user) {
     $row = array();
     // @todo: Figure out why drupal_render isn't working here.
     //$row['data'][] = drupal_render($form['name'][$user]);
@@ -654,7 +656,7 @@ function hosting_client_mail($key, &$message, $params) {
  */
 function hosting_client_update($node) {
   // If this is a new node or we're adding a new revision.
-  if ($node->revision) {
+  if (!empty($node->revision)) {
     hosting_client_insert($node);
   }
   else {
@@ -671,7 +673,8 @@ function hosting_client_update($node) {
       ->condition('nid', $node->nid)
       ->execute();
   }
-  if ($node->users) {
+  // The form alone has them.
+  if (!empty($node->users)) {
     foreach ($node->users as $user) {
       db_delete('hosting_client_user')
         ->condition('user', $user)
@@ -895,10 +898,12 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
   $clients = isset($node->clients) ? $node->clients : array();
   if (count($clients)) {
     foreach ($clients as $client) {
-      $client_node = hosting_get_client($client);
+      $client_node = node_load($client);
+      // A client deleted before its lines went with it is still on the list,
+      // and keeps the platform closed until it is taken off here.
       $form['names'][$client] = array(
         '#type' => 'markup',
-        '#value' => l($client_node->title, 'node/' . $client),
+        '#value' => $client_node && $client_node->type == 'client' ? l($client_node->title, 'node/' . $client) : t('Deleted client (@number)', array('@number' => $client)),
       );
       // Remove the label for the checkbox.
       $clients[$client] = '';
@@ -914,6 +919,15 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
   $form['clients'] = array(
     '#type' => 'checkboxes',
     '#options' => $clients,
+    // A line that is gone meanwhile is no error of the person's: what was
+    // shown is compared below, and only lines of the list are taken off.
+    '#validated' => TRUE,
+  );
+  $shown = array_keys($clients);
+  sort($shown);
+  $form['shown'] = array(
+    '#type' => 'hidden',
+    '#default_value' => implode(' ', $shown),
   );
   $form['header'] = array(
     '#type' => 'value',
@@ -944,8 +958,23 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
 
 /**
  * Validate handler for the client platform access form.
+ *
+ * Taking off the last line opens the platform to every client. Whoever sends
+ * the form has to have seen that it is the last one.
  */
-function hosting_client_platform_access_form_validate($form, &$form_state) {
+function hosting_client_platform_access_form_validate(&$form, &$form_state) {
+  // Drupal fills in a field that was not sent, with the list of this moment.
+  // Only a program that calls the form may leave it out.
+  $sent = !empty($form_state['programmed']) || isset($form_state['input']['shown']);
+  if (!$sent || $form_state['values']['shown'] !== $form['shown']['#default_value']) {
+    form_set_error('', t('The list of this platform has changed since this page was opened. Nothing is changed. The list below is the one it has now.'));
+    // The form comes again with what was sent: nothing of it stays ticked.
+    $form['shown']['#value'] = $form['shown']['#default_value'];
+    foreach (element_children($form['clients']) as $client) {
+      $form['clients'][$client]['#checked'] = FALSE;
+    }
+    return;
+  }
   $name = trim($form_state['values']['new_client']);
   if ($name !== '' && !hosting_get_client($name)) {
     $add_client = '';
@@ -983,7 +1012,8 @@ function theme_hosting_client_platform_access_form($variables) {
  * Submit handler for the client platform access form.
  */
 function hosting_client_platform_access_form_submit($form, $form_state) {
-  $clients = $form_state['values']['clients'];
+  // Only lines of this list, whatever was sent.
+  $clients = array_intersect_key($form_state['values']['clients'], $form['clients']['#options']);
   $new_client = isset($form_state['values']['new_client']) ? $form_state['values']['new_client'] : FALSE;
   $platform = $form_state['build_info']['args'][0];
   $existing = isset($platform->clients) ? $platform->clients : array();
@@ -1223,6 +1253,87 @@ function hosting_client_autocomplete($type, $keyword) {
 }
 
 /**
+ * The reason a client may not be deleted while platforms are kept for it.
+ *
+ * A platform whose list is empty is open to every client. Whoever deletes a
+ * client is not asked about that, so the list is settled first.
+ *
+ * @param object $node
+ *   A loaded client node.
+ * @param array $together
+ *   The nids of all the nodes that go in the same delete, if there are more.
+ *
+ * @return string|false
+ *   The reason, or FALSE when another client stays on each of its lists.
+ */
+function hosting_client_platforms_refusal($node, $together = array()) {
+  // Nobody can open the list of a deleted platform, and nobody is offered one.
+  // The panel's own platform is no place for a client's site, and on a hosted
+  // panel its list is the host's.
+  $platforms = array_values(array_diff_key(db_query("SELECT DISTINCT n.nid, n.title FROM {hosting_platform_client_access} a INNER JOIN {hosting_platform} p ON p.nid = a.pid INNER JOIN {node} n ON n.vid = p.vid WHERE a.cid = :nid AND p.status <> :deleted AND NOT EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:going)) ORDER BY n.title, n.nid", array(
+    ':nid' => $node->nid,
+    ':deleted' => HOSTING_PLATFORM_DELETED,
+    ':going' => array_merge(array($node->nid), $together),
+  ))->fetchAllKeyed(), hosting_panel_platforms()));
+  if (!$platforms) {
+    return FALSE;
+  }
+  $all = count($platforms);
+  $which = implode(', ', array_map('drupal_placeholder', array_slice($platforms, 0, 3)));
+  if ($all > 3) {
+    $which = t('!platforms and @more', array('!platforms' => $which, '@more' => format_plural($all - 3, '1 more', '@count more')));
+  }
+  return format_plural($all,
+    'Client %name cannot be deleted: platform !platforms is kept for it, and no other client would be left on its list. On the Clients tab of the platform, put another client on the list first, or take this one off it, which opens the platform to every client.',
+    'Client %name cannot be deleted: platforms !platforms are kept for it, and no other client would be left on their lists. On the Clients tab of each platform, put another client on the list first, or take this one off it, which opens the platform to every client.',
+    array('%name' => $node->title, '!platforms' => $which));
+}
+
+/**
+ * Take clients that are deleted off the lists of platforms.
+ *
+ * Only where another client stays on the list, and where the platform is
+ * deleted as well. An empty list opens a platform to every client: where such a
+ * line is all a list has it stays, the platform is offered to no client, and
+ * its Clients tab shows the line as a deleted client.
+ *
+ * @param array $clients
+ *   The nids of the clients, not empty. Their node rows may still be there.
+ */
+function hosting_client_leave_platforms($clients) {
+  $platforms = db_query("SELECT DISTINCT a.pid FROM {hosting_platform_client_access} a LEFT JOIN {node} n ON n.nid = a.pid LEFT JOIN {hosting_platform} p ON p.vid = n.vid WHERE a.cid IN (:clients) AND (p.nid IS NULL OR p.status = :deleted OR EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:gone)))", array(
+    ':clients' => $clients,
+    ':deleted' => defined('HOSTING_PLATFORM_DELETED') ? HOSTING_PLATFORM_DELETED : -2,
+    ':gone' => $clients,
+  ))->fetchCol();
+  if (!$platforms) {
+    return;
+  }
+  // Without its lines nothing tells which access rows are still to be written.
+  $transaction = db_transaction();
+  try {
+    db_delete('hosting_platform_client_access')
+      ->condition('cid', $clients, 'IN')
+      ->condition('pid', $platforms, 'IN')
+      ->execute();
+    // Who sees a platform and its tasks follows.
+    foreach ($platforms as $platform) {
+      hosting_client_write_access($platform);
+    }
+  }
+  catch (Exception $e) {
+    $transaction->rollback();
+    throw $e;
+  }
+  // From PHP 7 on an error is no Exception, and would leave with the lines
+  // gone. PHP 5.6 knows no such class and never comes here.
+  catch (Throwable $e) {
+    $transaction->rollback();
+    throw $e;
+  }
+}
+
+/**
  * Implements hook_node_delete().
  */
 function hosting_client_node_delete($node) {
@@ -1232,6 +1343,9 @@ function hosting_client_node_delete($node) {
       ->execute();
   }
   if ($node->type == 'client') {
+    // Its lines go with it, but for the last one of a list. The panel's forms
+    // refuse such a client before: hosting_client_platforms_refusal().
+    hosting_client_leave_platforms(array($node->nid));
     // Keep the default client live. Every client deleted in this request is
     // excluded: a bulk delete runs this hook for each node before any of
     // their node rows is removed.

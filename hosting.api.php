@@ -258,7 +258,8 @@ function hook_hosting_TASK_TYPE_task_rollback($task, $data) {
   else {
     $task->ref->no_verify = TRUE;
     $task->ref->site_status = HOSTING_SITE_DISABLED;
-    node_save($task->ref);
+    // Never node_save(): it would put back what a person has changed meanwhile.
+    hosting_task_ref_save($task);
   }
 }
 
@@ -412,6 +413,21 @@ function hook_hosting_task_update_status($task, $status) {
       '!status' => _hosting_parse_error_code($status),
     )), 'ok');
   }
+}
+
+/**
+ * React to a task whose runner has died without writing how it ended.
+ *
+ * The queue has marked it as failed then, without
+ * hook_hosting_task_update_status(). Nobody knows how far it got.
+ *
+ * @param object $task
+ *   The task, as it is now.
+ *
+ * @see hosting_task_reap_orphaned_tasks()
+ */
+function hook_hosting_task_reaped($task) {
+  watchdog('hosting_example', 'The task @title was cut off.', array('@title' => $task->title));
 }
 
 /**

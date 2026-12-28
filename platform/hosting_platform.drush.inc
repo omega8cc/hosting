@@ -73,7 +73,8 @@ function hosting_platform_post_hosting_verify_task($task, $data) {
     }
     $node->no_verify = TRUE;
     // Save the platform being verified.
-    node_save($node);
+    hosting_task_ref_save($task);
+    $node = $task->ref;
 
     hosting_package_sync($packages['base']);
     hosting_package_sync($packages['sites-all']);
@@ -195,7 +196,7 @@ function hosting_platform_post_hosting_delete_task($task, $data) {
   }
   $task->ref->platform_status = HOSTING_PLATFORM_DELETED;
   $task->ref->no_verify = TRUE;
-  node_save($task->ref);
+  hosting_task_ref_save($task);
   hosting_context_delete($task->ref->nid);
   // Nothing queued for this platform may run against its gone context.
   $cancelled = hosting_task_cancel_queued($task->ref->nid, 'the platform was deleted', $task->nid);
@@ -248,7 +249,7 @@ function hosting_platform_post_hosting_delete_task($task, $data) {
 function hosting_platform_post_hosting_lock_task($task, $data) {
   $task->ref->platform_status = HOSTING_PLATFORM_LOCKED;
   $task->ref->no_verify = TRUE;
-  node_save($task->ref);
+  hosting_task_ref_save($task);
 }
 
 /**
@@ -258,7 +259,7 @@ function hosting_platform_post_hosting_lock_task($task, $data) {
 function hosting_platform_post_hosting_unlock_task($task, $data) {
   $task->ref->platform_status = HOSTING_PLATFORM_ENABLED;
   $task->ref->no_verify = TRUE;
-  node_save($task->ref);
+  hosting_task_ref_save($task);
 }
 
 /**

@@ -110,7 +110,7 @@ function _hosting_cron_web_refused_sites() {
     $redirection = '(SELECT MAX(a.redirection) FROM {hosting_site_alias} a WHERE a.vid = n.vid) AS redirection';
     $result = db_query("SELECT a.vid, a.alias FROM {hosting_site_alias} a
       INNER JOIN {node} n ON n.vid = a.vid
-      INNER JOIN {hosting_site} hs ON n.nid = hs.nid
+      INNER JOIN {hosting_site} hs ON n.vid = hs.vid
       WHERE n.type = :site AND hs.status = :status", array(':site' => 'site', ':status' => HOSTING_SITE_ENABLED));
     foreach ($result as $row) {
       $aliases[$row->vid][] = $row->alias;
@@ -118,7 +118,7 @@ function _hosting_cron_web_refused_sites() {
   }
   $result = db_query("SELECT n.nid, n.vid, n.title, " . $redirection . ", p.short_name
     FROM {node} n
-    INNER JOIN {hosting_site} hs ON n.nid = hs.nid
+    INNER JOIN {hosting_site} hs ON n.vid = hs.vid
     LEFT JOIN {hosting_package} p ON p.nid = hs.profile
     WHERE n.type = :site AND hs.status = :status", array(':site' => 'site', ':status' => HOSTING_SITE_ENABLED));
   foreach ($result as $row) {
@@ -165,7 +165,7 @@ function hosting_cron_hosting_site_count() {
     ':cron_interval' => variable_get('hosting_cron_default_interval', ADV_CRON_DEFAULT),
   );
   $sql = "SELECT count(n.nid) FROM {node} n
-    LEFT JOIN {hosting_site} hs ON n.nid = hs.nid
+    LEFT JOIN {hosting_site} hs ON n.vid = hs.vid
     LEFT JOIN {hosting_cron} hac ON n.nid = hac.nid
     WHERE n.type = :site AND hs.status = :status
     AND ((hac.cron_interval IS NOT NULL AND hac.cron_interval > 0)
@@ -207,7 +207,7 @@ function hosting_cron_site_due() {
     ':now' => time() + 30,
   );
   $sql = "SELECT 1 FROM {node} n
-    INNER JOIN {hosting_site} hs ON n.nid = hs.nid
+    INNER JOIN {hosting_site} hs ON n.vid = hs.vid
     INNER JOIN {hosting_cron} hac ON n.nid = hac.nid
     WHERE n.type = :site AND hs.status = :status
     AND hac.cron_interval <> :off
@@ -803,7 +803,7 @@ function hosting_cron_node_insert($node) {
 function hosting_cron_get_sites($count) {
   // No site due returns an empty list, not an undefined variable.
   $sites = array();
-  $result = db_query('SELECT n.nid, hs.last_cron, hs.platform, hac.cron_interval FROM {node} n LEFT JOIN {hosting_site} hs ON n.nid = hs.nid LEFT JOIN {hosting_cron} hac ON n.nid = hac.nid WHERE n.type = :site AND hs.status = :status ORDER BY hs.last_cron ASC, n.nid ASC', array(':site' => 'site', ':status' => HOSTING_SITE_ENABLED));
+  $result = db_query('SELECT n.nid, hs.last_cron, hs.platform, hac.cron_interval FROM {node} n LEFT JOIN {hosting_site} hs ON n.vid = hs.vid LEFT JOIN {hosting_cron} hac ON n.nid = hac.nid WHERE n.type = :site AND hs.status = :status ORDER BY hs.last_cron ASC, n.nid ASC', array(':site' => 'site', ':status' => HOSTING_SITE_ENABLED));
   $refused = _hosting_cron_web_refused_sites();
   $counter = 0;
   foreach ($result as $site) {

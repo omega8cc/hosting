@@ -262,9 +262,8 @@ function _hosting_migrate_record_on_target($task, $data) {
     $site->verified = REQUEST_TIME;
     $site->no_verify = TRUE;
     $site->platform = $target;
-    node_save($site);
-
-    $task->ref = $site;
+    hosting_task_ref_save($task);
+    $site = $task->ref;
 
     //do the package synching
     $context = $data['context'];

@@ -31,66 +31,35 @@ function hosting_api_read_status($request) {
   $last = hosting_queue_last_run('dispatch');
   return array(
     'version' => HOSTING_API_VERSION,
+    'has' => hosting_api_parts(),
     'takes_changes' => $why === '',
     // The same word a refused change would carry.
     'why_not' => $why === '' ? NULL : $why,
     'queue_last_run' => $last ? (int) $last : NULL,
+    // Whether a task that waits is taken at all. When is for the server to say:
+    // it runs the queue at a pace of its own. Read from the two switches alone,
+    // to ask for the queues counts what is in each of them.
+    'queue_on' => variable_get('hosting_dispatch_enabled', FALSE) && variable_get('hosting_queue_tasks_enabled', TRUE),
   );
-}
-
-/**
- * GET sites: the sites the person may see, the newest first.
- */
-function hosting_api_read_sites($request) {
-  // The permission of the panel's own list of sites.
-  if (!user_access('view site')) {
-    hosting_api_refuse('not_allowed');
-  }
-  $query = db_select('node', 'n');
-  $query->join('hosting_site', 's', 's.vid = n.vid');
-  $query->fields('n', array('nid', 'vid', 'title', 'created'))
-    ->fields('s', array('platform', 'profile', 'status', 'verified'))
-    ->condition('n.type', 'site')
-    ->condition('n.status', NODE_PUBLISHED)
-    ->condition('s.status', HOSTING_SITE_DELETED, '<>');
-  $after = hosting_api_number($request['query'], 'after');
-  if ($after) {
-    $query->condition('n.nid', $after, '<');
-  }
-  $rows = $query->orderBy('n.nid', 'DESC')
-    ->range(0, HOSTING_API_ROWS + 1)
-    ->addTag('node_access')
-    ->execute()
-    ->fetchAll();
-  $next = hosting_api_cut($rows);
-  $addresses = hosting_api_site_addresses($rows);
-  $named = array();
-  foreach ($rows as $row) {
-    array_push($named, $row->platform, $row->profile);
-  }
-  hosting_api_read_objects($named);
-  $sites = array();
-  foreach ($rows as $row) {
-    $sites[] = array(
-      'nid' => (int) $row->nid,
-      'name' => hosting_api_text($row->title),
-      'address' => hosting_api_text($addresses[$row->vid]),
-      'status' => hosting_api_site_status($row->status),
-      'platform' => hosting_api_reference($row->platform),
-      'profile' => hosting_api_reference($row->profile),
-      'created' => (int) $row->created,
-      'verified' => hosting_api_time($row->verified),
-    );
-  }
-  return array('sites' => $sites, 'next' => $next ? (string) $next->nid : NULL);
 }
 
 /**
  * GET sites/<nid>: one site with its last tasks and backups, and what this
  * person may change of it.
+ *
+ * "with=actions" adds what GET sites/<nid>/tasks/available gives.
  */
 function hosting_api_read_site($request) {
-  return array('site' => hosting_api_site_facts(hosting_api_node($request['args'][0], 'site')));
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+  $site = hosting_api_node($request['args'][0], 'site');
+  $with = hosting_api_word($request['query'], 'with', array('actions'));
+  $data = array('site' => hosting_api_site_facts($site));
+  if ($with) {
+    $actions = hosting_api_task_available(array('query' => array()) + $request);
+    unset($actions['site']);
+    $data['actions'] = $actions;
+  }
+  return $data;
 }
 
 /**
@@ -107,6 +76,7 @@ function hosting_api_site_facts($site) {
     'name' => hosting_api_text($site->title),
     'address' => hosting_api_text(hosting_site_canonical_url($site)),
     'status' => hosting_api_site_status($site->site_status),
+    'kind' => hosting_api_kind($site->platform),
     'client' => hosting_api_reference($site->client),
     'platform' => hosting_api_reference($site->platform),
     'profile' => hosting_api_reference($site->profile),
@@ -121,6 +91,8 @@ function hosting_api_site_facts($site) {
     'created' => (int) $site->created,
     'verified' => hosting_api_time($site->verified),
   );
+  module_load_include('inc', 'hosting_api', 'hosting_api.facts');
+  $data += hosting_api_site_more($site);
   // Whether POST login-link would give one to this person.
   module_load_include('inc', 'hosting_api', 'hosting_api.task');
   $data['login_link'] = hosting_api_task_is_open($site, 'login-reset') && !hosting_task_outstanding($site->nid, 'login-reset') && hosting_api_task_login_kept($site);
@@ -142,37 +114,24 @@ function hosting_api_site_facts($site) {
 }
 
 /**
- * GET sites/<nid>/backups: every backup of a site, the newest first.
+ * GET sites/<nid>/backups: every backup of a site, the newest first, and what
+ * this person may do with them.
  */
 function hosting_api_read_site_backups($request) {
   $site = hosting_api_node($request['args'][0], 'site');
   $after = isset($request['query']['after']) ? $request['query']['after'] : NULL;
-  return hosting_api_backups($site, HOSTING_API_ROWS, $after);
-}
-
-/**
- * GET tasks: the tasks the person may see, the newest first.
- */
-function hosting_api_read_tasks($request) {
-  // The permission of the panel's own lists of tasks.
-  if (!user_access('access task logs')) {
-    hosting_api_refuse('not_allowed');
-  }
-  $nid = hosting_api_number($request['query'], 'site');
-  if ($nid) {
-    hosting_api_node($nid, 'site');
-  }
-  $rows = hosting_api_task_rows($nid, HOSTING_API_ROWS + 1, hosting_api_number($request['query'], 'after'));
-  $next = hosting_api_cut($rows);
-  $named = array();
-  foreach ($rows as $row) {
-    $named[] = $row->rid;
-  }
-  hosting_api_read_objects($named);
+  module_load_include('inc', 'hosting_api', 'hosting_api.task');
+  module_load_include('inc', 'hosting_api', 'hosting_api.client');
   return array(
-    'tasks' => array_map('hosting_api_task_facts', $rows),
-    'next' => $next ? (string) $next->nid : NULL,
-  );
+    'site' => hosting_api_reference($site->nid),
+    // As the site is now; a task that waits already is another question.
+    'may' => array(
+      'make' => hosting_api_task_is_open($site, 'backup'),
+      'restore' => hosting_api_task_is_open($site, 'restore'),
+      'delete' => hosting_api_task_is_open($site, 'backup-delete'),
+      'get' => hosting_api_backup_may_read($site),
+    ),
+  ) + hosting_api_backups($site, hosting_api_row_limit($request['query']), $after);
 }
 
 /**
@@ -180,6 +139,31 @@ function hosting_api_read_tasks($request) {
  */
 function hosting_api_read_task($request) {
   return array('task' => hosting_api_task_facts(hosting_api_node($request['args'][0], 'task')));
+}
+
+/**
+ * A text without what signs in, in the addresses it holds.
+ *
+ * That is a login in front of the host, and all behind a question mark, where
+ * tokens stand: up to the next space, as a query can hold any other sign. A sign
+ * that closes the sentence around an address stays.
+ */
+function hosting_api_hide_in_addresses($text) {
+  return preg_replace_callback('#://(\S+)#', function ($found) {
+    $address = rtrim($found[1], '.,;:!?)]}>"\'');
+    $closing = (string) substr($found[1], strlen($address));
+    $at = strrpos($address, '@');
+    $query = strpos($address, '?');
+    if ($at !== FALSE && $query !== FALSE && $at > $query) {
+      // Which of the two it belongs to nobody can tell.
+      return '://***' . $closing;
+    }
+    if ($at !== FALSE) {
+      $address = '***' . substr($address, $at);
+      $query = strpos($address, '?');
+    }
+    return '://' . ($query === FALSE ? $address : substr($address, 0, $query + 1) . '***') . $closing;
+  }, $text);
 }
 
 /**
@@ -214,8 +198,7 @@ function hosting_api_read_task_log($request) {
       'line' => (int) $row->lid,
       'type' => hosting_api_text($row->type),
       'time' => (int) $row->timestamp,
-      // The address of a repository can have a login in it.
-      'text' => preg_replace('#(://)\S*@#', '$1***@', hosting_api_plain($row->message)),
+      'text' => hosting_api_hide_in_addresses(hosting_api_plain($row->message)),
     );
   }
   return array(
@@ -336,7 +319,12 @@ function hosting_api_site_addresses($rows) {
  */
 function hosting_api_site_tasks($site) {
   if (user_access('access task logs')) {
-    return array_map('hosting_api_task_facts', hosting_api_task_rows($site->nid, 10, NULL));
+    $rows = hosting_api_task_rows($site->nid, 10, NULL);
+    // Those of a platform that is open to all belong to the host alone, and its
+    // page tells everybody how they ended.
+    if ($rows || $site->type !== 'platform') {
+      return array_map('hosting_api_task_facts', $rows);
+    }
   }
   $tasks = array();
   foreach (hosting_task_fetch_tasks($site->nid) as $type => $info) {
@@ -356,17 +344,7 @@ function hosting_api_site_tasks($site) {
  * Rows of tasks this person may see, the newest first.
  */
 function hosting_api_task_rows($rid, $limit, $after) {
-  $columns = array('vid', 'task_type', 'rid', 'task_status', 'executed', 'delta');
-  // The column is missing until the panel's database update has run.
-  if (_hosting_task_has_queued_by()) {
-    $columns[] = 'queued_by';
-  }
-  $query = db_select('node', 'n');
-  $query->join('hosting_task', 't', 't.vid = n.vid');
-  $query->fields('n', array('nid', 'created'))
-    ->fields('t', $columns)
-    ->condition('n.type', 'task')
-    ->condition('n.status', NODE_PUBLISHED);
+  $query = hosting_api_task_columns(hosting_api_task_query());
   if ($rid) {
     $query->condition('t.rid', $rid);
   }
@@ -375,9 +353,51 @@ function hosting_api_task_rows($rid, $limit, $after) {
   }
   return $query->orderBy('n.nid', 'DESC')
     ->range(0, $limit)
-    ->addTag('node_access')
     ->execute()
     ->fetchAll();
+}
+
+/**
+ * The tasks this person may see.
+ */
+function hosting_api_task_query() {
+  $query = db_select('node', 'n');
+  $query->join('hosting_task', 't', 't.vid = n.vid');
+  return $query->condition('n.type', 'task')
+    ->condition('n.status', NODE_PUBLISHED)
+    ->addTag('node_access');
+}
+
+/**
+ * Adds to a query of tasks what hosting_api_task_facts() reads.
+ */
+function hosting_api_task_columns($query) {
+  $columns = array('vid', 'task_type', 'rid', 'task_status', 'executed', 'delta');
+  // The column is missing until the panel's database update has run.
+  if (_hosting_task_has_queued_by()) {
+    $columns[] = 'queued_by';
+  }
+  return $query->fields('n', array('nid', 'created'))->fields('t', $columns);
+}
+
+/**
+ * What the interface says about each of some rows of tasks.
+ */
+function hosting_api_task_rows_facts($rows) {
+  $named = array();
+  foreach ($rows as $row) {
+    $named[] = $row->rid;
+  }
+  hosting_api_read_objects($named);
+  return array_map('hosting_api_task_facts', $rows);
+}
+
+/**
+ * What the panel calls a type of task.
+ */
+function hosting_api_task_title($kind, $type) {
+  $types = $kind !== '' ? hosting_available_tasks($kind) : array();
+  return hosting_api_plain(isset($types[$type]['title']) ? $types[$type]['title'] : $type);
 }
 
 /**
@@ -392,22 +412,53 @@ function hosting_api_task_shown($task) {
  */
 function hosting_api_task_facts($task) {
   $object = hosting_api_object($task->rid);
-  $kind = $object ? $object['type'] : '';
-  $types = $kind !== '' ? hosting_available_tasks($kind) : array();
-  $title = isset($types[$task->task_type]['title']) ? $types[$task->task_type]['title'] : $task->task_type;
   $started = $task->task_status != HOSTING_TASK_QUEUED ? hosting_api_time($task->executed) : NULL;
   return array(
     'nid' => (int) $task->nid,
     'type' => $task->task_type,
-    'title' => hosting_api_plain($title),
+    'title' => hosting_api_task_title($object ? $object['type'] : '', $task->task_type),
     'object' => $object,
     'status' => hosting_api_task_status($task->task_status),
     'finished' => hosting_api_task_is_finished($task->task_status),
     'queued_by' => hosting_api_plain(hosting_task_queued_by_label(isset($task->queued_by) ? $task->queued_by : '', $task->created)),
     'created' => (int) $task->created,
     'started' => $started,
-    'seconds' => ($started && hosting_api_task_is_finished($task->task_status)) ? (int) $task->delta : NULL,
+    'seconds' => ($started && isset($task->delta) && hosting_api_task_is_finished($task->task_status)) ? (int) $task->delta : NULL,
   );
+}
+
+/**
+ * The systems that are not Drupal, and the question that knows a platform of each.
+ */
+function hosting_api_kinds() {
+  return array(
+    'static' => 'hosting_static_platform_is_static',
+    'backdrop' => 'hosting_backdrop_platform_is_backdrop',
+    'grav' => 'hosting_grav_platform_is_grav',
+    'textpattern' => 'hosting_txp_platform_is_txp',
+  );
+}
+
+/**
+ * The word for the system of a platform, which its sites share.
+ */
+function hosting_api_kind($platform) {
+  foreach (hosting_api_kinds() as $word => $is) {
+    if (function_exists($is) && $is($platform)) {
+      return $word;
+    }
+  }
+  return 'drupal';
+}
+
+/**
+ * The folder of the account this panel belongs to.
+ *
+ * Its panel lies below aegir/ in it, its own code below static/, what its host
+ * has built below distro/.
+ */
+function hosting_api_account_folder() {
+  return (string) strstr(DRUPAL_ROOT . '/', '/aegir/', TRUE);
 }
 
 /**
@@ -426,7 +477,7 @@ function hosting_api_is_panel($site) {
 function hosting_api_backups($site, $limit, $after) {
   // The panel offers no backups of its own site.
   if (hosting_api_is_panel($site)) {
-    return array('backups' => array(), 'next' => NULL);
+    return array('backups' => array(), 'next' => NULL, 'total' => 0);
   }
   $columns = array('bid', 'description', 'size', 'timestamp', 'filename');
   if (db_field_exists('hosting_site_backups', 'backup_mode')) {
@@ -470,7 +521,11 @@ function hosting_api_backups($site, $limit, $after) {
       'ready' => $may_read ? hosting_api_backup_file((array) $row) !== FALSE : NULL,
     );
   }
-  return array('backups' => $backups, 'next' => $next ? $next->timestamp . '-' . $next->bid : NULL);
+  return array(
+    'backups' => $backups,
+    'next' => $next ? $next->timestamp . '-' . $next->bid : NULL,
+    'total' => (int) db_query('SELECT COUNT(bid) FROM {hosting_site_backups} WHERE site = :nid', array(':nid' => $site->nid))->fetchField(),
+  );
 }
 
 /**

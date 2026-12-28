@@ -368,6 +368,22 @@ function hosting_nodeapi_package_delete_revision(&$node) {
 }
 
 /**
+ * Whether a platform or a site needs the record of a package.
+ *
+ * An instance names it, or a site that is not deleted has it as its install
+ * profile: that number stays with the site, and no Verify writes it again.
+ *
+ * @param int $nid
+ *   The nid of the package.
+ *
+ * @return bool
+ */
+function hosting_package_is_used($nid) {
+  return db_query_range('SELECT i.iid FROM {hosting_package_instance} i WHERE i.package_id = :nid', 0, 1, array(':nid' => $nid))->fetchField()
+    || (defined('HOSTING_SITE_DELETED') && db_query_range('SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.profile = :nid AND s.status <> :deleted', 0, 1, array(':nid' => $nid, ':deleted' => HOSTING_SITE_DELETED))->fetchField());
+}
+
+/**
  * Implements hook_delete().
  */
 function hosting_package_delete($node) {
@@ -512,12 +528,15 @@ function hosting_package_sync(&$data) {
           $package->package_type = $type;
           $package->short_name = $short_name;
           $package->old_short_name = isset($file['info']['old_short_name']) ? $file['info']['old_short_name'] : '';
-          $package->status = 1;
         }
+        // One that was unpublished while nothing used it is in use now, and an
+        // install profile is offered only while it is published.
+        $publish = empty($package->status);
+        $package->status = 1;
 
         // we only call node save when the title, description changes
         // or when it's a new package.
-        if (!isset($package->nid) ||
+        if (!isset($package->nid) || $publish ||
           (isset($package->title) && ($package->title != $name)) ||
           (isset($file['info']['description']) && ($package->description != $file['info']['description'])) ||
           (isset($file['info']['old_short_name']) && ($package->old_short_name != $file['info']['old_short_name']))) {

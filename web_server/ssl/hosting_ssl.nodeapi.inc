@@ -28,7 +28,7 @@ function hosting_ssl_site_form(&$form, &$form_state, $form_id) {
       $ssl_available = TRUE;
     }
   }
-  elseif (count(hosting_ssl_get_servers('http')) > 0) {
+  elseif (count(hosting_ssl_get_servers()) > 0) {
     $ssl_available = TRUE;
   }
 

@@ -37,9 +37,8 @@ function hosting_api_account_password($request) {
   }
 
   // Drupal ends no session of a request that may not touch its own.
-  drupal_save_session(TRUE);
-  drupal_session_destroy_uid($account->uid);
-  drupal_save_session(FALSE);
+  module_load_include('inc', 'hosting_api', 'hosting_api.people');
+  hosting_api_person_end_sessions($account->uid);
 
   // Every sign-in here holds a mark of the old password and ends by that.
   $token = bin2hex(drupal_random_bytes(32));
