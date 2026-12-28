@@ -1242,11 +1242,13 @@ function hosting_client_autocomplete($type, $keyword) {
  */
 function hosting_client_platforms_refusal($node, $together = array()) {
   // Nobody can open the list of a deleted platform, and nobody is offered one.
-  $platforms = array_values(db_query("SELECT DISTINCT n.nid, n.title FROM {hosting_platform_client_access} a INNER JOIN {hosting_platform} p ON p.nid = a.pid INNER JOIN {node} n ON n.vid = p.vid WHERE a.cid = :nid AND p.status <> :deleted AND NOT EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:going)) ORDER BY n.title, n.nid", array(
+  // The panel's own platform is no place for a client's site, and on a hosted
+  // panel its list is the host's.
+  $platforms = array_values(array_diff_key(db_query("SELECT DISTINCT n.nid, n.title FROM {hosting_platform_client_access} a INNER JOIN {hosting_platform} p ON p.nid = a.pid INNER JOIN {node} n ON n.vid = p.vid WHERE a.cid = :nid AND p.status <> :deleted AND NOT EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:going)) ORDER BY n.title, n.nid", array(
     ':nid' => $node->nid,
     ':deleted' => HOSTING_PLATFORM_DELETED,
     ':going' => array_merge(array($node->nid), $together),
-  ))->fetchAllKeyed());
+  ))->fetchAllKeyed(), hosting_panel_platforms()));
   if (!$platforms) {
     return FALSE;
   }
@@ -1262,20 +1264,22 @@ function hosting_client_platforms_refusal($node, $together = array()) {
 }
 
 /**
- * Take clients off the lists of the platforms kept for them.
+ * Take clients that are deleted off the lists of platforms.
  *
- * A platform whose list is empty then is open to every client, as one that
- * never had a list.
+ * Only where another client stays on the list, and where the platform is
+ * deleted as well. An empty list opens a platform to every client: where such a
+ * line is all a list has it stays, the platform is offered to no client, and
+ * its Clients tab shows the line as a deleted client.
  *
  * @param array $clients
- *   The nids of the clients, not empty.
- * @param array $platforms
- *   The nids of the platforms, or NULL for every one that has them on its list.
+ *   The nids of the clients, not empty. Their node rows may still be there.
  */
-function hosting_client_leave_platforms($clients, $platforms = NULL) {
-  if (!isset($platforms)) {
-    $platforms = db_query('SELECT DISTINCT pid FROM {hosting_platform_client_access} WHERE cid IN (:clients)', array(':clients' => $clients))->fetchCol();
-  }
+function hosting_client_leave_platforms($clients) {
+  $platforms = db_query("SELECT DISTINCT a.pid FROM {hosting_platform_client_access} a LEFT JOIN {node} n ON n.nid = a.pid LEFT JOIN {hosting_platform} p ON p.vid = n.vid WHERE a.cid IN (:clients) AND (p.nid IS NULL OR p.status = :deleted OR EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:gone)))", array(
+    ':clients' => $clients,
+    ':deleted' => HOSTING_PLATFORM_DELETED,
+    ':gone' => $clients,
+  ))->fetchCol();
   if (!$platforms) {
     return;
   }
@@ -1295,6 +1299,12 @@ function hosting_client_leave_platforms($clients, $platforms = NULL) {
     $transaction->rollback();
     throw $e;
   }
+  // From PHP 7 on an error is no Exception, and would leave with the lines
+  // gone. PHP 5.6 knows no such class and never comes here.
+  catch (Throwable $e) {
+    $transaction->rollback();
+    throw $e;
+  }
 }
 
 /**
@@ -1307,8 +1317,8 @@ function hosting_client_node_delete($node) {
       ->execute();
   }
   if ($node->type == 'client') {
-    // Its lines go with it. A client a platform is kept for alone is refused
-    // before, in the forms: hosting_client_platforms_refusal().
+    // Its lines go with it, but for the last one of a list. The panel's forms
+    // refuse such a client before: hosting_client_platforms_refusal().
     hosting_client_leave_platforms(array($node->nid));
     // Keep the default client live. Every client deleted in this request is
     // excluded: a bulk delete runs this hook for each node before any of

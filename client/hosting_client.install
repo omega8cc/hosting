@@ -436,10 +436,8 @@ function hosting_client_update_7005() {
 function hosting_client_update_7006() {
   // Updates run without hook_init, which defines the admin client.
   hosting_init();
-  $args = array(':type' => 'client');
-  $gone = db_query('SELECT DISTINCT a.cid FROM {hosting_platform_client_access} a LEFT JOIN {node} n ON n.nid = a.cid AND n.type = :type WHERE n.nid IS NULL', $args)->fetchCol();
+  $gone = db_query('SELECT DISTINCT a.cid FROM {hosting_platform_client_access} a LEFT JOIN {node} n ON n.nid = a.cid AND n.type = :type WHERE n.nid IS NULL', array(':type' => 'client'))->fetchCol();
   if ($gone) {
-    $platforms = db_query('SELECT DISTINCT a.pid FROM {hosting_platform_client_access} a INNER JOIN {hosting_platform_client_access} o ON o.pid = a.pid INNER JOIN {node} n ON n.nid = o.cid AND n.type = :type WHERE a.cid IN (:gone)', $args + array(':gone' => $gone))->fetchCol();
-    hosting_client_leave_platforms($gone, $platforms);
+    hosting_client_leave_platforms($gone);
   }
 }
