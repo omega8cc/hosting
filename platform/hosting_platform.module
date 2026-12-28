@@ -799,6 +799,57 @@ function hosting_platform_record_sites($nid) {
 }
 
 /**
+ * Why the record of a deleted platform stays: a site on it is on the server.
+ *
+ * A site that is not deleted can stand on it. Mostly its Install failed and
+ * nothing of it is there, and its record goes along; but a platform can also be
+ * marked as deleted over it. Three of those are named and the rest are counted:
+ * whoever may take the record away sees every site.
+ *
+ * @param object $node
+ *   The loaded platform.
+ *
+ * @return string|false
+ *   The reason, or FALSE when the record can go.
+ */
+function hosting_platform_record_refusal($node) {
+  $there = array();
+  // Without its name in the panel the backend knows no platform, and no task of
+  // a site on it runs. With it the site's Delete does; its Migrate and Clone
+  // verify the platform first, which a deleted one refuses.
+  $delete = (bool) db_query("SELECT nid FROM {hosting_context} WHERE nid = :nid", array(':nid' => $node->nid))->fetchField();
+  $sites = db_query("SELECT n.nid, n.title, s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.platform = :platform AND s.status <> :deleted ORDER BY n.title", array(':platform' => $node->nid, ':deleted' => HOSTING_SITE_DELETED));
+  foreach ($sites as $site) {
+    // By its folder, as for the site's own record.
+    if (hosting_site_server_folder($site) !== FALSE) {
+      $there[] = $site->title;
+      // Neither has a Delete task.
+      $delete = $delete && !hosting_site_is_leftover($site->nid) && $site->nid != hosting_get_hostmaster_site_nid();
+    }
+  }
+  if (!$there) {
+    return FALSE;
+  }
+  $all = count($there);
+  $which = implode(', ', array_map('drupal_placeholder', array_slice($there, 0, 3)));
+  if ($all > 3) {
+    $which = t('!sites and @more', array('!sites' => $which, '@more' => format_plural($all - 3, '1 more site', '@count more sites')));
+  }
+  $why = format_plural($all,
+    'Platform %name cannot be removed here: !sites still exists on the server, and its panel record would go as well, leaving the site, its database and its web server configuration there with nothing managing them.',
+    'Platform %name cannot be removed here: !sites still exist on the server, and their panel records would go as well, leaving the sites, their databases and their web server configuration there with nothing managing them.',
+    array('%name' => $node->title, '!sites' => $which));
+  if ($delete) {
+    return $why . ' ' . format_plural($all,
+      'The Delete task on the site page still works, and this record can go after it. The site cannot be moved or cloned while its platform is marked as deleted.',
+      'The Delete task on the page of each site still works, and this record can go after them. The sites cannot be moved or cloned while their platform is marked as deleted.');
+  }
+  return $why . ' ' . format_plural($all,
+    'This record can go once the site is no longer on the server.',
+    'This record can go once the sites are no longer on the server.');
+}
+
+/**
  * Implements hook_delete().
  */
 function hosting_platform_delete($node) {

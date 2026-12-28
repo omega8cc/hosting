@@ -1651,7 +1651,7 @@ function hosting_node_delete_refusal($node) {
   }
   if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED')) {
     if (isset($node->platform_status) && $node->platform_status == HOSTING_PLATFORM_DELETED) {
-      return FALSE;
+      return hosting_platform_record_refusal($node);
     }
     return t('Platform %name cannot be removed here: this would delete only the panel records of the platform and of every site on it, and leave the code, the sites, their databases and their web server configuration on the server with nothing managing them. Use the Delete task on the platform page: it removes the platform from the server too, and is refused while sites remain on it.', array('%name' => $node->title));
   }
