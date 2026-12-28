@@ -180,7 +180,7 @@ function hosting_menu_alter(&$items) {
   $items['node/add/package']['type'] = MENU_CALLBACK;
   $items['node/add/task']['type'] = MENU_CALLBACK;
 
-  // The pages that change a node ask hosting_host_keeps() first.
+  // The pages that change a node ask hosting_host_keeps_record() first.
   $changes = array(
     'node/%node/edit' => 1,
     'node/%node/delete' => 1,
@@ -242,7 +242,7 @@ function hosting_host_settings_access($callback) {
  *   The page's own access callback; its arguments follow.
  */
 function hosting_host_keeps_page_access($node, $callback) {
-  if (hosting_host_keeps($node) || !function_exists($callback)) {
+  if (hosting_host_keeps_record($node) || !function_exists($callback)) {
     return FALSE;
   }
   return call_user_func_array($callback, array_slice(func_get_args(), 2));
@@ -301,6 +301,44 @@ function hosting_host_keeps($node) {
     }
   }
   return FALSE;
+}
+
+/**
+ * The numbers of the records a panel's install makes first.
+ *
+ * The client "admin", the servers, the panel's first platform, its site and
+ * what stands between them, in the two orders there are: with a second server
+ * for the databases and without. BOA closes the pages to change and to delete
+ * them on a hosted panel, by these numbers.
+ */
+function hosting_host_first_records() {
+  return array(1, 2, 4, 5, 7, 8, 10);
+}
+
+/**
+ * Whether a record of a hosted panel is its host's to change or delete.
+ *
+ * What hosting_host_keeps() names, the first records of the install, and the
+ * packages the panel itself is made of: a Verify writes a lost one again under
+ * another number, which the panel's site and its instances do not have.
+ *
+ * @param object|string $node
+ *   A loaded node, or the type of a new one.
+ *
+ * @return bool
+ */
+function hosting_host_keeps_record($node) {
+  if (hosting_host_keeps($node)) {
+    return TRUE;
+  }
+  if (!hosting_host_is_away() || !is_object($node) || empty($node->nid)) {
+    return FALSE;
+  }
+  if (in_array((int) $node->nid, hosting_host_first_records(), TRUE)) {
+    return TRUE;
+  }
+  return $node->type == 'package' && isset($node->package_type, $node->short_name)
+    && in_array($node->package_type . ' ' . $node->short_name, array('platform drupal', 'profile hostmaster'), TRUE);
 }
 
 /**
@@ -1669,7 +1707,7 @@ function hosting_node_admin_content_validate($form, &$form_state) {
       $reason = hosting_node_delete_refusal($node, $nids);
     }
     else {
-      $reason = hosting_host_keeps($node) ? hosting_host_keeps_message($node) : FALSE;
+      $reason = hosting_host_keeps_record($node) ? hosting_host_keeps_message($node) : FALSE;
     }
     if ($reason !== FALSE) {
       form_set_error('nodes][' . $node->nid, $reason);
@@ -1719,7 +1757,7 @@ function hosting_node_delete_refusal($node, $together = array()) {
   if (empty($node->type)) {
     return FALSE;
   }
-  if (hosting_host_keeps($node)) {
+  if (hosting_host_keeps_record($node)) {
     return hosting_host_keeps_message($node);
   }
   if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED')) {

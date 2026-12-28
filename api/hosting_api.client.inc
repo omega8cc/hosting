@@ -599,7 +599,7 @@ function hosting_api_client_platform_facts($platform) {
  */
 function hosting_api_page_is_open($path) {
   $parts = explode('/', $path) + array('', '', '');
-  if ($parts[0] === 'node' && in_array($parts[1], array('1', '2', '4', '5', '7', '8', '10'), TRUE) && in_array($parts[2], array('edit', 'delete'), TRUE) && hosting_api_panel_is_hosted()) {
+  if ($parts[0] === 'node' && ctype_digit($parts[1]) && in_array((int) $parts[1], hosting_host_first_records(), TRUE) && in_array($parts[2], array('edit', 'delete'), TRUE) && hosting_api_panel_is_hosted()) {
     return FALSE;
   }
   $page = menu_get_item($path);
