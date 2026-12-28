@@ -918,6 +918,15 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
   $form['clients'] = array(
     '#type' => 'checkboxes',
     '#options' => $clients,
+    // A line that is gone meanwhile is no error of the person's: what was
+    // shown is compared below, and only lines of this platform are taken off.
+    '#validated' => TRUE,
+  );
+  $shown = array_keys($clients);
+  sort($shown);
+  $form['shown'] = array(
+    '#type' => 'hidden',
+    '#default_value' => implode(' ', $shown),
   );
   $form['header'] = array(
     '#type' => 'value',
@@ -948,8 +957,20 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
 
 /**
  * Validate handler for the client platform access form.
+ *
+ * Taking off the last line opens the platform to every client. Whoever sends
+ * the form has to have seen that it is the last one.
  */
-function hosting_client_platform_access_form_validate($form, &$form_state) {
+function hosting_client_platform_access_form_validate(&$form, &$form_state) {
+  if ($form_state['values']['shown'] !== $form['shown']['#default_value']) {
+    form_set_error('', t('The list of this platform has changed since this page was opened. Nothing is changed. The list below is the one it has now.'));
+    // The form comes again with what was sent: nothing of it stays ticked.
+    $form['shown']['#value'] = $form['shown']['#default_value'];
+    foreach (element_children($form['clients']) as $client) {
+      $form['clients'][$client]['#checked'] = FALSE;
+    }
+    return;
+  }
   $name = trim($form_state['values']['new_client']);
   if ($name !== '' && !hosting_get_client($name)) {
     $add_client = '';
