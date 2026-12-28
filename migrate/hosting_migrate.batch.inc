@@ -38,8 +38,10 @@ function hosting_migrate_platform($form, $form_state, $node) {
     else {
       $platforms = _hosting_get_enabled_platforms();
     }
-    if (count($platforms) > 1) {
-      unset($platforms[$node->nid]);
+    // Neither the one the sites stand on, which is not in the list when it is
+    // locked, nor the panel's own is a place to move them to.
+    $platforms = array_diff_key($platforms, array($node->nid => 1, (int) hosting_get_hostmaster_platform_nid() => 1));
+    if ($platforms) {
       $form['#current_platform'] = $node;
       $form['description'] = array(
         '#type' => 'item',
