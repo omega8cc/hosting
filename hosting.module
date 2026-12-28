@@ -1690,7 +1690,8 @@ function hosting_form_node_admin_content_alter(&$form, &$form_state) {
     $form['admin']['options']['submit']['#validate'][] = 'hosting_node_admin_content_validate';
   }
   elseif (isset($form['nodes'], $form['operation']['#value']) && $form['operation']['#value'] == 'delete') {
-    // The confirmation is kept until it is sent: asked again then.
+    // The confirmation is kept until it is sent: asked again then. A request
+    // that names another button in the first step comes here unasked, too.
     $form['#validate'][] = 'hosting_node_admin_content_validate';
   }
 }
@@ -1712,6 +1713,11 @@ function hosting_node_admin_content_validate($form, &$form_state) {
     if ($reason !== FALSE) {
       form_set_error('nodes][' . $node->nid, $reason);
     }
+  }
+  // Back to the list with the reasons: the confirmation would ask once more
+  // for what cannot be done.
+  if (!isset($form['admin']) && empty($form_state['programmed']) && form_get_errors()) {
+    drupal_goto('admin/content');
   }
 }
 
