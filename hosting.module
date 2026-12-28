@@ -1918,7 +1918,8 @@ function hosting_node_tasks_refusal($node) {
 /**
  * The reason a node may not be unpublished, if any.
  *
- * The panel offers what is published, and publishes nothing again by itself.
+ * The panel offers what is published, and publishes nothing again by itself but
+ * a package that a Verify finds in use.
  *
  * @param object $node
  *   A loaded node.

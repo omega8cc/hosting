@@ -528,12 +528,15 @@ function hosting_package_sync(&$data) {
           $package->package_type = $type;
           $package->short_name = $short_name;
           $package->old_short_name = isset($file['info']['old_short_name']) ? $file['info']['old_short_name'] : '';
-          $package->status = 1;
         }
+        // One that was unpublished while nothing used it is in use now, and an
+        // install profile is offered only while it is published.
+        $publish = empty($package->status);
+        $package->status = 1;
 
         // we only call node save when the title, description changes
         // or when it's a new package.
-        if (!isset($package->nid) ||
+        if (!isset($package->nid) || $publish ||
           (isset($package->title) && ($package->title != $name)) ||
           (isset($file['info']['description']) && ($package->description != $file['info']['description'])) ||
           (isset($file['info']['old_short_name']) && ($package->old_short_name != $file['info']['old_short_name']))) {
