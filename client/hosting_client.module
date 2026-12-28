@@ -919,7 +919,7 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
     '#type' => 'checkboxes',
     '#options' => $clients,
     // A line that is gone meanwhile is no error of the person's: what was
-    // shown is compared below, and only lines of this platform are taken off.
+    // shown is compared below, and only lines of the list are taken off.
     '#validated' => TRUE,
   );
   $shown = array_keys($clients);
@@ -962,7 +962,10 @@ function hosting_client_platform_access_form($form, $form_state, $node) {
  * the form has to have seen that it is the last one.
  */
 function hosting_client_platform_access_form_validate(&$form, &$form_state) {
-  if ($form_state['values']['shown'] !== $form['shown']['#default_value']) {
+  // Drupal fills in a field that was not sent, with the list of this moment.
+  // Only a program that calls the form may leave it out.
+  $sent = !empty($form_state['programmed']) || isset($form_state['input']['shown']);
+  if (!$sent || $form_state['values']['shown'] !== $form['shown']['#default_value']) {
     form_set_error('', t('The list of this platform has changed since this page was opened. Nothing is changed. The list below is the one it has now.'));
     // The form comes again with what was sent: nothing of it stays ticked.
     $form['shown']['#value'] = $form['shown']['#default_value'];
@@ -1008,7 +1011,8 @@ function theme_hosting_client_platform_access_form($variables) {
  * Submit handler for the client platform access form.
  */
 function hosting_client_platform_access_form_submit($form, $form_state) {
-  $clients = $form_state['values']['clients'];
+  // Only lines of this list, whatever was sent.
+  $clients = array_intersect_key($form_state['values']['clients'], $form['clients']['#options']);
   $new_client = isset($form_state['values']['new_client']) ? $form_state['values']['new_client'] : FALSE;
   $platform = $form_state['build_info']['args'][0];
   $existing = isset($platform->clients) ? $platform->clients : array();
@@ -1298,7 +1302,7 @@ function hosting_client_platforms_refusal($node, $together = array()) {
 function hosting_client_leave_platforms($clients) {
   $platforms = db_query("SELECT DISTINCT a.pid FROM {hosting_platform_client_access} a LEFT JOIN {node} n ON n.nid = a.pid LEFT JOIN {hosting_platform} p ON p.vid = n.vid WHERE a.cid IN (:clients) AND (p.nid IS NULL OR p.status = :deleted OR EXISTS (SELECT o.cid FROM {hosting_platform_client_access} o INNER JOIN {node} c ON c.nid = o.cid AND c.type = 'client' WHERE o.pid = a.pid AND o.cid NOT IN (:gone)))", array(
     ':clients' => $clients,
-    ':deleted' => HOSTING_PLATFORM_DELETED,
+    ':deleted' => defined('HOSTING_PLATFORM_DELETED') ? HOSTING_PLATFORM_DELETED : -2,
     ':gone' => $clients,
   ))->fetchCol();
   if (!$platforms) {
