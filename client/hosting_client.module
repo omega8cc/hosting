@@ -656,7 +656,7 @@ function hosting_client_mail($key, &$message, $params) {
  */
 function hosting_client_update($node) {
   // If this is a new node or we're adding a new revision.
-  if ($node->revision) {
+  if (!empty($node->revision)) {
     hosting_client_insert($node);
   }
   else {
@@ -673,7 +673,8 @@ function hosting_client_update($node) {
       ->condition('nid', $node->nid)
       ->execute();
   }
-  if ($node->users) {
+  // The form alone has them.
+  if (!empty($node->users)) {
     foreach ($node->users as $user) {
       db_delete('hosting_client_user')
         ->condition('user', $user)

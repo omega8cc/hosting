@@ -1944,7 +1944,7 @@ function hosting_node_unpublish_refusal($node) {
     return t('Site %name cannot be unpublished: it would leave the list of sites and go on working. To take it off the web, disable it.', array('%name' => $node->title));
   }
   if ($node->type == 'client') {
-    return t('Client %name cannot be unpublished: its sites and its people would go on as before, and it could not be put on the list of a platform any more.', array('%name' => $node->title));
+    return t('Client %name cannot be unpublished: its sites and its people would go on as before, and not every list of clients would offer it any more.', array('%name' => $node->title));
   }
   if ($node->type == 'package' && function_exists('hosting_package_is_used') && hosting_package_is_used($node->nid)) {
     return t('Package %name cannot be unpublished: a platform or a site uses it, and an install profile that is not published is offered neither for a new site nor for one that moves.', array('%name' => $node->title));
