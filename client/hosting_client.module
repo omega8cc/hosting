@@ -1225,6 +1225,26 @@ function hosting_client_autocomplete($type, $keyword) {
 }
 
 /**
+ * Take clients off the lists of the platforms kept for them.
+ *
+ * A platform whose list is empty then is open to every client, as one that
+ * never had a list. A line left behind would keep it closed to all of them.
+ *
+ * @param array $clients
+ *   The nids of the clients, not empty.
+ */
+function hosting_client_leave_platforms($clients) {
+  $platforms = db_query('SELECT DISTINCT pid FROM {hosting_platform_client_access} WHERE cid IN (:clients)', array(':clients' => $clients))->fetchCol();
+  db_delete('hosting_platform_client_access')
+    ->condition('cid', $clients, 'IN')
+    ->execute();
+  // Who sees a platform and its tasks follows.
+  foreach ($platforms as $platform) {
+    hosting_client_write_access($platform);
+  }
+}
+
+/**
  * Implements hook_node_delete().
  */
 function hosting_client_node_delete($node) {
@@ -1234,6 +1254,8 @@ function hosting_client_node_delete($node) {
       ->execute();
   }
   if ($node->type == 'client') {
+    // A platform kept for it alone is open to every client again.
+    hosting_client_leave_platforms(array($node->nid));
     // Keep the default client live. Every client deleted in this request is
     // excluded: a bulk delete runs this hook for each node before any of
     // their node rows is removed.
