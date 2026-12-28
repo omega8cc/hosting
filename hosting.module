@@ -1795,17 +1795,16 @@ function hosting_node_delete_refusal($node, $together = array()) {
   }
   if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED')) {
     if (isset($node->platform_status) && $node->platform_status == HOSTING_PLATFORM_DELETED) {
-      return hosting_platform_record_refusal($node);
+      $reason = hosting_platform_record_refusal($node);
+      return $reason !== FALSE ? $reason : hosting_node_tasks_refusal($node);
     }
     return t('Platform %name cannot be removed here: this would delete only the panel records of the platform and of every site on it, and leave the code, the sites, their databases and their web server configuration on the server with nothing managing them. Use the Delete task on the platform page: it removes the platform from the server too, and is refused while sites remain on it.', array('%name' => $node->title));
   }
   if ($node->type == 'site' && defined('HOSTING_SITE_DELETED')) {
-    if (isset($node->site_status) && $node->site_status == HOSTING_SITE_DELETED) {
-      return FALSE;
-    }
-    $folder = hosting_site_server_folder($node);
+    $deleted = isset($node->site_status) && $node->site_status == HOSTING_SITE_DELETED;
+    $folder = $deleted ? FALSE : hosting_site_server_folder($node);
     if ($folder === FALSE) {
-      return FALSE;
+      return hosting_node_tasks_refusal($node);
     }
     return t('Site %name cannot be removed here: it still exists on the server (%folder), and this would delete only its panel record, leaving the site, its database and its web server configuration on the server with nothing managing them. Use the Delete task on the site page. This direct removal is for a record with no site behind it on the server.', array('%name' => $node->title, '%folder' => $folder));
   }
@@ -1824,7 +1823,51 @@ function hosting_node_delete_refusal($node, $together = array()) {
   if ($node->type == 'package' && function_exists('hosting_package_is_used') && hosting_package_is_used($node->nid)) {
     return t('Package %name cannot be deleted: a platform or a site uses it. A Verify writes it down again under another number, and a site whose install profile it was can be neither moved nor cloned any more. The panel itself removes the packages that nothing uses.', array('%name' => $node->title));
   }
+  if ($node->type == 'task') {
+    return hosting_node_tasks_refusal($node);
+  }
   return FALSE;
+}
+
+/**
+ * The reason a node may not be deleted while a task waits or runs, if any.
+ *
+ * A task that waits is gone with its record without a word, and one that runs
+ * has nothing left to write its end to. A site and a platform take their tasks
+ * along, a platform those of the sites that go with it, too.
+ *
+ * @param object $node
+ *   A loaded task, site or platform.
+ *
+ * @return string|false
+ *   The reason for the person deleting, or FALSE when no task is in the way.
+ */
+function hosting_node_tasks_refusal($node) {
+  if (!defined('HOSTING_TASK_QUEUED')) {
+    return FALSE;
+  }
+  if ($node->type == 'task') {
+    $status = isset($node->task_status) ? $node->task_status : NULL;
+    if ($status !== NULL && $status == HOSTING_TASK_QUEUED) {
+      return t('Task %name cannot be deleted while it waits for its turn: cancel it, or wait until it has ended.', array('%name' => $node->title));
+    }
+    if ($status !== NULL && $status == HOSTING_TASK_PROCESSING) {
+      return t('Task %name cannot be deleted while it runs: wait until it has ended.', array('%name' => $node->title));
+    }
+    return FALSE;
+  }
+  $nids = $node->type == 'platform' ? array_merge(array((int) $node->nid), hosting_platform_record_sites($node->nid)) : array((int) $node->nid);
+  $open = (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE t.rid IN (:nids) AND t.task_status IN (:open)', array(
+    ':nids' => $nids,
+    ':open' => array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING),
+  ))->fetchField();
+  if (!$open) {
+    return FALSE;
+  }
+  return ($node->type == 'platform'
+    ? format_plural($open, 'Platform %name cannot be removed now: 1 task on it, or on a site that goes with it, is waiting or running and would go along.', 'Platform %name cannot be removed now: @count tasks on it, or on the sites that go with it, are waiting or running and would go along.', array('%name' => $node->title))
+    : format_plural($open, 'Site %name cannot be removed now: 1 task on it is waiting or running and would go along.', 'Site %name cannot be removed now: @count tasks on it are waiting or running and would go along.', array('%name' => $node->title)))
+    . ' ' . t('Wait until what waits or runs has ended, or cancel what waits.');
 }
 
 /**
