@@ -292,14 +292,19 @@ function hosting_get_features($refresh = FALSE) {
       $features = array_merge($features, $func());
     }
 
-    // Add module dependencies, package and enabled status.
-    $module_cache = system_rebuild_module_data();
+    // Add module dependencies, package and enabled status. Read only:
+    // system_rebuild_module_data() also writes the {system} table, and two
+    // processes that do so at once can insert the same new module twice.
+    $module_cache = _system_rebuild_module_data();
+    system_get_files_database($module_cache, 'module');
     $modules = array();
     foreach ($features as $feature => $info) {
       if (isset($module_cache[$info['module']]->info['required']) && $module_cache[$info['module']]->info['required']) {
         $features[$feature]['status'] = HOSTING_FEATURE_REQUIRED;
       }
-      $features[$feature]['enabled'] = $module_cache[$info['module']]->status;
+      // A module that is new in the code is not in the table yet. It is off, as
+      // the table says it: Provision tells '0' from what is not known.
+      $features[$feature]['enabled'] = isset($module_cache[$info['module']]->status) ? $module_cache[$info['module']]->status : '0';
       $features[$feature]['package'] = $module_cache[$info['module']]->info['package'];
       $features[$feature]['dependencies']['modules'] = $module_cache[$info['module']]->info['dependencies'];
       // Generate a list of features keyed by module name.

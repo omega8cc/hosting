@@ -58,19 +58,29 @@ function hosting_api_write($route, $request) {
   hosting_api_check_takes_changes();
   $lock = 'hosting_api:account:' . $uid;
   $read = array();
-  if ($route['write'] !== 'account') {
-    // A thing this person may not see is not there, whoever works on it.
-    module_load_include('inc', 'hosting_api', 'hosting_api.read');
-    $node = hosting_api_node($request['args'][0], $route['write']);
-    // A task goes with what it is for: both queue tasks for that.
-    $read = $node->type === 'task' ? array($node->rid, $node->nid) : array($node->nid);
-    $lock = 'hosting_api:object:' . $read[0];
+  if (isset($route['lock'])) {
+    // Who may not do it learns nothing of who does.
+    call_user_func($route['lock'][1]);
+    $lock = 'hosting_api:' . $route['lock'][0];
+  }
+  elseif ($route['write'] !== 'account') {
+    try {
+      list($lock, $read) = hosting_api_write_about($route['write'], $request['args'][0]);
+    }
+    catch (HostingApiRefusal $e) {
+      // This very request may have been what took it away.
+      $earlier = hosting_api_earlier_answer($row);
+      if ($earlier) {
+        return $earlier;
+      }
+      throw $e;
+    }
   }
   hosting_api_lock($lock);
   try {
     // Another change may have come first while this one waited: the person, the
     // sign-in, who may see what and the thing itself are read as they are now.
-    $request['sign_in'] = hosting_api_resume_sign_in($request['token']);
+    $request['sign_in'] = hosting_api_resume_sign_in($request['token'], !empty($route['second step']));
     entity_get_controller('node')->resetCache($read);
     $answer = hosting_api_earlier_answer($row);
     if (!$answer) {
@@ -102,6 +112,25 @@ function hosting_api_write($route, $request) {
 }
 
 /**
+ * The lock of what a change is about, and the nodes to read again behind it.
+ *
+ * A thing or a person this person may not see is not there, whoever works on it.
+ */
+function hosting_api_write_about($kind, $number) {
+  if ($kind === 'person') {
+    module_load_include('inc', 'hosting_api', 'hosting_api.people');
+    hosting_api_person($number);
+    // The one of that person's own changes: each saves the whole account.
+    return array('hosting_api:account:' . $number, array());
+  }
+  module_load_include('inc', 'hosting_api', 'hosting_api.read');
+  $node = hosting_api_node($number, $kind);
+  // A task goes with what it is for: both queue tasks for that.
+  $read = $node->type === 'task' ? array($node->rid, $node->nid) : array($node->nid);
+  return array('hosting_api:object:' . $read[0], $read);
+}
+
+/**
  * Refuses while the panel takes no changes, of everybody, user 1 as well.
  */
 function hosting_api_check_takes_changes() {
@@ -123,14 +152,21 @@ function hosting_api_request_key() {
 }
 
 /**
- * Takes a lock, or refuses when it is not free in time.
+ * Takes a lock if it is free.
  *
  * Asked for twice: a lock kept in Redis can be given to two who ask at the
  * same moment, and only the second question tells the one who has it not.
  */
+function hosting_api_try_lock($name) {
+  return lock_acquire($name, HOSTING_API_HOLD) && lock_acquire($name, HOSTING_API_HOLD);
+}
+
+/**
+ * Takes a lock, or refuses when it is not free in time.
+ */
 function hosting_api_lock($name) {
   $end = microtime(TRUE) + HOSTING_API_WAIT;
-  while (!lock_acquire($name, HOSTING_API_HOLD) || !lock_acquire($name, HOSTING_API_HOLD)) {
+  while (!hosting_api_try_lock($name)) {
     if (microtime(TRUE) >= $end) {
       hosting_api_refuse('still_running');
     }
@@ -201,6 +237,9 @@ function hosting_api_write_once($route, $request, $row) {
   }
   // The end of the transaction: a commit that fails throws here.
   unset($transaction);
+  foreach (drupal_static('hosting_api_person_end_sessions', array()) as $uid) {
+    hosting_api_person_end_sessions($uid);
+  }
   if ($rid && !empty($done['once'])) {
     $answer['data'] = array_merge($answer['data'], $done['once']);
   }

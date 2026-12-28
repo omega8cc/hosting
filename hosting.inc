@@ -201,3 +201,45 @@ function hosting_get_hostmaster_platform_nid() {
     return $hostmaster_site->platform;
   }
 }
+
+/**
+ * The panel's own sites, keyed by number.
+ *
+ * Known three ways: by the variable, which can be empty or out of date, by the
+ * context "hostmaster", and by the panel's profile. There is one, but for a
+ * record that a broken move of the panel has left. No task removes such a
+ * record, as its Delete could meet the living panel: the host takes its folder
+ * off the server, and then the record at its own delete page.
+ */
+function hosting_panel_sites() {
+  $sites = &drupal_static(__FUNCTION__);
+  if (!isset($sites)) {
+    // The context is read as it stands: hosting_context_nid() imports an alias
+    // where it finds no line.
+    $nids = db_query("SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.status <> :deleted AND p.short_name = 'hostmaster' UNION SELECT c.nid FROM {hosting_context} c INNER JOIN {node} m ON m.nid = c.nid AND m.type = 'site' WHERE c.name = 'hostmaster'", array(':deleted' => HOSTING_SITE_DELETED))->fetchCol();
+    $nids[] = (int) hosting_get_hostmaster_site_nid();
+    $sites = array_fill_keys(array_filter($nids), TRUE);
+  }
+  return $sites;
+}
+
+/**
+ * The platforms the panel runs on, keyed by number.
+ *
+ * They are no place for a site, whatever a form lists. Told by their folder and
+ * by the panel's site on them: the variable that names that site can be empty,
+ * or name a record that is gone.
+ */
+function hosting_panel_platforms() {
+  $panels = &drupal_static(__FUNCTION__);
+  if (!isset($panels)) {
+    $panels = array();
+    foreach (db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid') as $row) {
+      if (rtrim($row->publish_path, '/') === DRUPAL_ROOT) {
+        $panels[$row->nid] = TRUE;
+      }
+    }
+    $panels += array_fill_keys(db_query("SELECT DISTINCT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.status <> :deleted AND p.short_name = 'hostmaster'", array(':deleted' => HOSTING_SITE_DELETED))->fetchCol(), TRUE);
+  }
+  return $panels;
+}

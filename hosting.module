@@ -179,6 +179,356 @@ function hosting_menu_alter(&$items) {
   $items['node/add/task']['page callback'] = 'drupal_access_denied';
   $items['node/add/package']['type'] = MENU_CALLBACK;
   $items['node/add/task']['type'] = MENU_CALLBACK;
+
+  // The pages that change a node ask hosting_host_keeps_record() first.
+  $changes = array(
+    'node/%node/edit' => 1,
+    'node/%node/delete' => 1,
+    'node/%node/revisions/%/revert' => 1,
+    'node/%node/revisions/%/delete' => 1,
+    'node/%node/clients' => 1,
+    'node/add/server' => 'server',
+    'hosting/servers/add' => 'server',
+  );
+  foreach ($changes as $path => $what) {
+    if (isset($items[$path]['access callback']) && is_string($items[$path]['access callback'])) {
+      $arguments = isset($items[$path]['access arguments']) ? $items[$path]['access arguments'] : array();
+      $items[$path]['access arguments'] = array_merge(array($what, $items[$path]['access callback']), $arguments);
+      $items[$path]['access callback'] = 'hosting_host_keeps_page_access';
+    }
+  }
+
+  // The link of the mail that asks once more cancels a person without a form.
+  if (isset($items['user/%user/cancel/confirm/%/%']['page callback'])) {
+    $items['user/%user/cancel/confirm/%/%']['page callback'] = 'hosting_user_cancel_confirm';
+  }
+
+  // Every settings page asks for who administers hosting too: the one of the
+  // clients opens to who administers clients, and the one that says who may
+  // register and which role gets a new module's permissions to who administers
+  // users.
+  foreach ($items as $path => $item) {
+    if (!preg_match('@^admin/(hosting|config/people/accounts)(/|$)@', $path) || !(isset($item['access callback']) || isset($item['access arguments']))) {
+      continue;
+    }
+    $callback = isset($item['access callback']) ? $item['access callback'] : 'user_access';
+    if (is_string($callback)) {
+      $arguments = isset($item['access arguments']) ? $item['access arguments'] : array();
+      $items[$path]['access arguments'] = array_merge(array($callback), $arguments);
+      $items[$path]['access callback'] = 'hosting_host_settings_access';
+    }
+  }
+}
+
+/**
+ * Access callback of the panel's settings pages.
+ *
+ * @param string $callback
+ *   The page's own access callback; its arguments follow.
+ */
+function hosting_host_settings_access($callback) {
+  if ((hosting_host_is_away() && !user_access('administer hosting')) || !function_exists($callback)) {
+    return FALSE;
+  }
+  return call_user_func_array($callback, array_slice(func_get_args(), 1));
+}
+
+/**
+ * Access callback of the pages that change a node or add a server.
+ *
+ * @param object|string $node
+ *   The node the page is of, or the type of the node it adds.
+ * @param string $callback
+ *   The page's own access callback; its arguments follow.
+ */
+function hosting_host_keeps_page_access($node, $callback) {
+  if (hosting_host_keeps_record($node) || !function_exists($callback)) {
+    return FALSE;
+  }
+  return call_user_func_array($callback, array_slice(func_get_args(), 2));
+}
+
+/**
+ * Whether this is a hosted panel and somebody else than its host.
+ *
+ * The variable hosting_panel_hosted is set in the settings of a hosted panel,
+ * for the web alone, so the command line is always the host's. The host is
+ * user 1. No permission is asked: a role that may edit the permissions could
+ * give itself any of them.
+ */
+function hosting_host_is_away() {
+  return variable_get('hosting_panel_hosted', FALSE) && $GLOBALS['user']->uid != 1;
+}
+
+/**
+ * Whether a node of a hosted panel is its host's to change, not this person's.
+ *
+ * The host keeps every server, the platform the panel runs on and the panel's
+ * own site. To be asked beside node_access(), which asks no module about a
+ * role that bypasses node access.
+ *
+ * @param object|string $node
+ *   A loaded node, or the type of a new one.
+ *
+ * @return bool
+ */
+function hosting_host_keeps($node) {
+  if (!hosting_host_is_away()) {
+    return FALSE;
+  }
+  $type = is_object($node) && isset($node->type) ? $node->type : $node;
+  if ($type === 'server') {
+    return TRUE;
+  }
+  if (!is_object($node) || empty($node->nid)) {
+    return FALSE;
+  }
+  // One question a request, however long the list that asks for each row.
+  $panels = hosting_panel_sites();
+  if ($type === 'site') {
+    return isset($panels[$node->nid]);
+  }
+  if ($type === 'platform') {
+    if (isset($node->publish_path) && rtrim($node->publish_path, '/') === DRUPAL_ROOT) {
+      return TRUE;
+    }
+    // The variable hosting_own_platform names another platform on many panels.
+    foreach (array_keys($panels) as $panel) {
+      $site = node_load($panel);
+      if (is_object($site) && !empty($site->platform) && $site->platform == $node->nid) {
+        return TRUE;
+      }
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * The numbers of the records a panel's install makes first.
+ *
+ * The client "admin", the servers, the panel's first platform, its site and
+ * what stands between them, in the two orders there are: with a second server
+ * for the databases and without. BOA closes the pages to change and to delete
+ * them on a hosted panel, by these numbers.
+ */
+function hosting_host_first_records() {
+  return array(1, 2, 4, 5, 7, 8, 10);
+}
+
+/**
+ * Whether a record of a hosted panel is its host's to change or delete.
+ *
+ * What hosting_host_keeps() names, the first records of the install, and the
+ * packages the panel itself is made of: a Verify writes a lost one again under
+ * another number, which the panel's site and its instances do not have.
+ *
+ * @param object|string $node
+ *   A loaded node, or the type of a new one.
+ *
+ * @return bool
+ */
+function hosting_host_keeps_record($node) {
+  if (hosting_host_keeps($node)) {
+    return TRUE;
+  }
+  if (!hosting_host_is_away() || !is_object($node) || empty($node->nid)) {
+    return FALSE;
+  }
+  if (in_array((int) $node->nid, hosting_host_first_records(), TRUE)) {
+    return TRUE;
+  }
+  return $node->type == 'package' && isset($node->package_type, $node->short_name)
+    && in_array($node->package_type . ' ' . $node->short_name, array('platform drupal', 'profile hostmaster'), TRUE);
+}
+
+/**
+ * Whether a task of a node is the host's to start, not this person's.
+ *
+ * The panel's own platform and site can be verified by whoever could before.
+ */
+function hosting_host_keeps_task($node, $task) {
+  if ($task == 'verify' && is_object($node) && $node->type != 'server') {
+    return FALSE;
+  }
+  return hosting_host_keeps($node);
+}
+
+/**
+ * Implements hook_user_cancel_methods_alter().
+ *
+ * Two of the ways to cancel a person hide or delete every record that person
+ * is the author of, sites, platforms and clients among them, and ask nothing
+ * that guards such a record. A hosted panel offers them to its host alone.
+ */
+function hosting_user_cancel_methods_alter(&$methods) {
+  if (hosting_host_is_away()) {
+    unset($methods['user_cancel_block_unpublish'], $methods['user_cancel_delete']);
+  }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for user_cancel_confirm_form().
+ */
+function hosting_form_user_cancel_confirm_form_alter(&$form, &$form_state) {
+  $form['#validate'][] = 'hosting_user_cancel_validate';
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter() for user_multiple_cancel_confirm().
+ */
+function hosting_form_user_multiple_cancel_confirm_alter(&$form, &$form_state) {
+  $form['#validate'][] = 'hosting_user_cancel_validate';
+}
+
+/**
+ * Takes only a way the form offers, and those that delete or unpublish a
+ * person's records only where that may be done with each of them.
+ *
+ * The ways are single radio buttons, whose value Drupal takes as it comes.
+ */
+function hosting_user_cancel_validate($form, &$form_state) {
+  $way = isset($form_state['values']['user_cancel_method']) ? $form_state['values']['user_cancel_method'] : '';
+  if (hosting_host_is_away() && !(is_string($way) && isset($form['user_cancel_method'][$way]['#return_value']))) {
+    form_set_error('user_cancel_method', t('Only your host cancels a person this way: it takes the records of that person along.'));
+    return;
+  }
+  // The list's form comes without people when all of them are gone by now.
+  $values = $form_state['values'];
+  $uids = isset($values['accounts']) ? array_keys($values['accounts']) : (isset($values['_account']->uid) ? array($values['_account']->uid) : array());
+  $why = hosting_user_records_refusal($uids, $way);
+  if ($why !== FALSE) {
+    form_set_error('user_cancel_method', $why);
+  }
+}
+
+/**
+ * Page callback: user_cancel_confirm(), where the way that was chosen may be
+ * gone with all of the person's records.
+ */
+function hosting_user_cancel_confirm($account, $timestamp = 0, $hashed_pass = '') {
+  if (isset($account->data['user_cancel_method'])) {
+    $why = hosting_user_records_refusal(array($account->uid), $account->data['user_cancel_method']);
+    if ($why !== FALSE) {
+      drupal_set_message($why, 'error');
+      drupal_goto('user/' . $account->uid);
+    }
+  }
+  return user_cancel_confirm($account, $timestamp, $hashed_pass);
+}
+
+/**
+ * The reason people may not be cancelled in a way that takes their records
+ * along, if any.
+ *
+ * Drupal deletes or unpublishes every node a person is the author of then, and
+ * asks nothing that a node's own delete asks.
+ *
+ * @param array $uids
+ *   Who is to be cancelled.
+ * @param string $way
+ *   Drupal's name of the way.
+ *
+ * @return string|false
+ *   How many of the records and tasks have to stay as they are, the first
+ *   three reasons and what to do instead; FALSE when nothing speaks against it.
+ */
+function hosting_user_records_refusal(array $uids, $way) {
+  if (!$uids || !in_array($way, array('user_cancel_delete', 'user_cancel_block_unpublish'), TRUE)) {
+    return FALSE;
+  }
+  $delete = $way === 'user_cancel_delete';
+  $nids = db_query("SELECT nid FROM {node} WHERE uid IN (:uids) AND type IN ('site', 'platform', 'client', 'server', 'package') ORDER BY nid", array(':uids' => $uids))->fetchCol();
+  $reasons = array();
+  $count = 0;
+  foreach (array_chunk($nids, 50) as $some) {
+    foreach (node_load_multiple($some) as $node) {
+      $reason = $delete ? hosting_node_delete_refusal($node, $nids) : hosting_node_unpublish_refusal($node);
+      if ($reason !== FALSE) {
+        $count++;
+        if ($count <= 3) {
+          $reasons[] = $reason;
+        }
+      }
+    }
+    // One person can be the author of hundreds.
+    entity_get_controller('node')->resetCache($some);
+  }
+  $tasks = hosting_user_tasks_kept($uids, !$delete);
+  if (!$count && !$tasks['open'] && !$tasks['ended']) {
+    return FALSE;
+  }
+  $why = '';
+  if ($count) {
+    if ($count > 3) {
+      $reasons[] = t('and @more', array('@more' => format_plural($count - 3, '1 more', '@count more')));
+    }
+    $why .= $delete
+      ? format_plural($count, '1 record would be deleted with the content and has to stay:', '@count records would be deleted with the content and have to stay:')
+      : format_plural($count, '1 record would be unpublished with the content and has to stay published:', '@count records would be unpublished with the content and have to stay published:');
+    $why .= theme('item_list', array('items' => $reasons));
+  }
+  if ($tasks['open']) {
+    $why .= ($delete
+      ? format_plural($tasks['open'], '1 task that is waiting or running would be deleted with the content.', '@count tasks that are waiting or running would be deleted with the content.')
+      : format_plural($tasks['open'], '1 task that is waiting or running would go on, out of the lists of tasks.', '@count tasks that are waiting or running would go on, out of the lists of tasks.')) . ' ';
+  }
+  if ($tasks['ended']) {
+    $why .= ($delete
+      ? format_plural($tasks['ended'], '1 task that has ended, on a site, a platform or a server that stays, would be deleted with the content: with it its log, and the way back when it was an Upgrade.', '@count tasks that have ended, on sites, platforms or servers that stay, would be deleted with the content: with them their logs, and the way back after an Upgrade.')
+      : format_plural($tasks['ended'], '1 task that has ended, on a site, a platform or a server that stays, would leave the lists of tasks.', '@count tasks that have ended, on sites, platforms or servers that stay, would leave the lists of tasks.')) . ' ';
+  }
+  // The other ways take the author off a task or disable it, and an Upgrade,
+  // among others, asks for the rights of its author when it starts.
+  if ($tasks['open']) {
+    $why .= t('Before the account goes in any way, wait until what waits or runs has ended, or cancel what waits: a task whose author is disabled or gone can refuse to start.') . ' ';
+  }
+  return $why . t('Choose "Disable the account and keep its content", which leaves every record as it is, or the way that makes the content belong to the @anonymous user: the records stay, and each site, platform and server among them that is not deleted is verified once more.', array('@anonymous' => variable_get('anonymous', t('Anonymous'))));
+}
+
+/**
+ * How many tasks have to stay when some people go with their content.
+ *
+ * Whoever queues a task is its author, on whatever site it is. One that waits
+ * or runs would be gone without a word, and with it an Install or a Migrate.
+ * One that has ended is the history of its site, and what a way back after an
+ * Upgrade is known by; that of a record which goes along, or of a deleted site
+ * or platform, may go.
+ *
+ * @param array $uids
+ *   Who is to go.
+ * @param bool $published
+ *   Whether the published ones alone count: the others lose nothing when the
+ *   content is unpublished.
+ *
+ * @return array
+ *   'open' and 'ended', two numbers.
+ */
+function hosting_user_tasks_kept(array $uids, $published) {
+  $kept = array('open' => 0, 'ended' => 0);
+  if (!defined('HOSTING_TASK_QUEUED') || !defined('HOSTING_SITE_DELETED') || !defined('HOSTING_PLATFORM_DELETED')) {
+    return $kept;
+  }
+  $only = $published ? ' AND n.status = 1' : '';
+  $open = array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING);
+  $kept['open'] = (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE n.uid IN (:uids) AND t.task_status IN (:open)' . $only, array(
+    ':uids' => $uids,
+    ':open' => $open,
+  ))->fetchField();
+  $kept['ended'] = (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid INNER JOIN {node} r ON r.nid = t.rid LEFT JOIN {hosting_site} s ON s.vid = r.vid LEFT JOIN {hosting_platform} p ON p.vid = r.vid WHERE n.uid IN (:uids) AND t.task_status NOT IN (:open) AND r.uid NOT IN (:own) AND (s.nid IS NULL OR s.status <> :site) AND (p.nid IS NULL OR p.status <> :platform)' . $only, array(
+    ':uids' => $uids,
+    ':open' => $open,
+    ':own' => $uids,
+    ':site' => HOSTING_SITE_DELETED,
+    ':platform' => HOSTING_PLATFORM_DELETED,
+  ))->fetchField();
+  return $kept;
+}
+
+/**
+ * What a person reads who may not change such a node.
+ */
+function hosting_host_keeps_message($node) {
+  return t('%name belongs to the control panel itself: only your host changes it.', array('%name' => $node->title));
 }
 
 /**
@@ -1397,19 +1747,49 @@ function hosting_form_node_delete_confirm_alter(&$form, &$form_state) {
 }
 
 /**
- * Implements hook_form_FORM_ID_alter() for node_multiple_delete_confirm.
+ * Implements hook_form_FORM_ID_alter() for node_admin_content.
+ *
+ * The content list publishes, unpublishes and deletes whatever is ticked. The
+ * confirmation of a delete is the second step of this same form: it has no
+ * form ID of its own to alter.
  */
-function hosting_form_node_multiple_delete_confirm_alter(&$form, &$form_state) {
-  $nids = (isset($form['nodes']) && is_array($form['nodes'])) ? array_filter(array_keys($form['nodes']), 'is_numeric') : array();
-  $reasons = array();
+function hosting_form_node_admin_content_alter(&$form, &$form_state) {
+  if (isset($form['admin']['options']['submit']['#validate'])) {
+    $form['admin']['options']['submit']['#validate'][] = 'hosting_node_admin_content_validate';
+  }
+  elseif (isset($form['nodes'], $form['operation']['#value']) && $form['operation']['#value'] == 'delete') {
+    // The confirmation is kept until it is sent: asked again then. A request
+    // that names another button in the first step comes here unasked, too.
+    $form['#validate'][] = 'hosting_node_admin_content_validate';
+  }
+}
+
+/**
+ * Validate handler: the content list changes nothing that is the host's,
+ * deletes only what the node's own delete would, and unpublishes nothing the
+ * panel needs published.
+ */
+function hosting_node_admin_content_validate($form, &$form_state) {
+  $nids = !empty($form_state['values']['nodes']) ? array_keys(array_filter($form_state['values']['nodes'])) : array();
+  $operation = isset($form_state['values']['operation']) ? $form_state['values']['operation'] : '';
   foreach ($nids ? node_load_multiple($nids) : array() as $node) {
-    $reason = hosting_node_delete_refusal($node);
+    if ($operation == 'delete') {
+      $reason = hosting_node_delete_refusal($node, $nids);
+    }
+    elseif ($operation == 'unpublish') {
+      $reason = hosting_node_unpublish_refusal($node);
+    }
+    else {
+      $reason = hosting_host_keeps_record($node) ? hosting_host_keeps_message($node) : FALSE;
+    }
     if ($reason !== FALSE) {
-      $reasons[] = $reason;
+      form_set_error('nodes][' . $node->nid, $reason);
     }
   }
-  if ($reasons) {
-    hosting_node_delete_refuse_form($form, $reasons);
+  // Back to the list with the reasons: the confirmation would ask once more
+  // for what cannot be done.
+  if (!isset($form['admin']) && empty($form_state['programmed']) && form_get_errors()) {
+    drupal_goto('admin/content');
   }
 }
 
@@ -1445,27 +1825,31 @@ function hosting_node_delete_refused_validate($form, &$form_state) {
  *
  * @param object $node
  *   A loaded node.
+ * @param array $together
+ *   The nids of all the nodes that go in the same delete, if there are more.
  *
  * @return string|false
  *   The reason for the person deleting, or FALSE when the delete may go.
  */
-function hosting_node_delete_refusal($node) {
+function hosting_node_delete_refusal($node, $together = array()) {
   if (empty($node->type)) {
     return FALSE;
   }
+  if (hosting_host_keeps_record($node)) {
+    return hosting_host_keeps_message($node);
+  }
   if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED')) {
     if (isset($node->platform_status) && $node->platform_status == HOSTING_PLATFORM_DELETED) {
-      return FALSE;
+      $reason = hosting_platform_record_refusal($node);
+      return $reason !== FALSE ? $reason : hosting_node_tasks_refusal($node);
     }
     return t('Platform %name cannot be removed here: this would delete only the panel records of the platform and of every site on it, and leave the code, the sites, their databases and their web server configuration on the server with nothing managing them. Use the Delete task on the platform page: it removes the platform from the server too, and is refused while sites remain on it.', array('%name' => $node->title));
   }
   if ($node->type == 'site' && defined('HOSTING_SITE_DELETED')) {
-    if (isset($node->site_status) && $node->site_status == HOSTING_SITE_DELETED) {
-      return FALSE;
-    }
-    $folder = hosting_site_server_folder($node);
+    $deleted = isset($node->site_status) && $node->site_status == HOSTING_SITE_DELETED;
+    $folder = $deleted ? FALSE : hosting_site_server_folder($node);
     if ($folder === FALSE) {
-      return FALSE;
+      return hosting_node_tasks_refusal($node);
     }
     return t('Site %name cannot be removed here: it still exists on the server (%folder), and this would delete only its panel record, leaving the site, its database and its web server configuration on the server with nothing managing them. Use the Delete task on the site page. This direct removal is for a record with no site behind it on the server.', array('%name' => $node->title, '%folder' => $folder));
   }
@@ -1477,6 +1861,93 @@ function hosting_node_delete_refusal($node) {
     if ($sites) {
       return t('Client %name cannot be deleted: @sites still belong to it. Delete them, or give them to another client, first.', array('%name' => $node->title, '@sites' => format_plural($sites, '1 site', '@count sites')));
     }
+    if (function_exists('hosting_client_platforms_refusal')) {
+      return hosting_client_platforms_refusal($node, $together);
+    }
+  }
+  if ($node->type == 'package' && function_exists('hosting_package_is_used') && hosting_package_is_used($node->nid)) {
+    return t('Package %name cannot be deleted: a platform or a site uses it. A Verify writes it down again under another number, and a site whose install profile it was can be neither moved nor cloned any more. The panel itself removes the packages that nothing uses.', array('%name' => $node->title));
+  }
+  if ($node->type == 'task') {
+    return hosting_node_tasks_refusal($node);
+  }
+  return FALSE;
+}
+
+/**
+ * The reason a node may not be deleted while a task waits or runs, if any.
+ *
+ * A task that waits is gone with its record without a word, and one that runs
+ * has nothing left to write its end to. A site and a platform take their tasks
+ * along, a platform those of the sites that go with it, too.
+ *
+ * @param object $node
+ *   A loaded task, site or platform.
+ *
+ * @return string|false
+ *   The reason for the person deleting, or FALSE when no task is in the way.
+ */
+function hosting_node_tasks_refusal($node) {
+  if (!defined('HOSTING_TASK_QUEUED')) {
+    return FALSE;
+  }
+  if ($node->type == 'task') {
+    $status = isset($node->task_status) ? $node->task_status : NULL;
+    if ($status !== NULL && $status == HOSTING_TASK_QUEUED) {
+      return t('Task %name cannot be deleted while it waits for its turn: cancel it, or wait until it has ended.', array('%name' => $node->title));
+    }
+    if ($status !== NULL && $status == HOSTING_TASK_PROCESSING) {
+      return t('Task %name cannot be deleted while it runs: wait until it has ended.', array('%name' => $node->title));
+    }
+    return FALSE;
+  }
+  $nids = $node->type == 'platform' ? array_merge(array((int) $node->nid), hosting_platform_record_sites($node->nid)) : array((int) $node->nid);
+  $open = (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE t.rid IN (:nids) AND t.task_status IN (:open)', array(
+    ':nids' => $nids,
+    ':open' => array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING),
+  ))->fetchField();
+  if (!$open) {
+    return FALSE;
+  }
+  return ($node->type == 'platform'
+    ? format_plural($open, 'Platform %name cannot be removed now: 1 task on it, or on a site that goes with it, is waiting or running and would go along.', 'Platform %name cannot be removed now: @count tasks on it, or on the sites that go with it, are waiting or running and would go along.', array('%name' => $node->title))
+    : format_plural($open, 'Site %name cannot be removed now: 1 task on it is waiting or running and would go along.', 'Site %name cannot be removed now: @count tasks on it are waiting or running and would go along.', array('%name' => $node->title)))
+    . ' ' . t('Wait until what waits or runs has ended, or cancel what waits.');
+}
+
+/**
+ * The reason a node may not be unpublished, if any.
+ *
+ * The panel offers what is published, and publishes nothing again by itself but
+ * a package that a Verify finds in use.
+ *
+ * @param object $node
+ *   A loaded node.
+ *
+ * @return string|false
+ *   The reason for the person unpublishing, or FALSE when it may be done.
+ */
+function hosting_node_unpublish_refusal($node) {
+  if (empty($node->type)) {
+    return FALSE;
+  }
+  if (hosting_host_keeps_record($node)) {
+    return hosting_host_keeps_message($node);
+  }
+  if (empty($node->status)) {
+    return FALSE;
+  }
+  if ($node->type == 'platform' && defined('HOSTING_PLATFORM_DELETED') && isset($node->platform_status) && $node->platform_status != HOSTING_PLATFORM_DELETED) {
+    return t('Platform %name cannot be unpublished: it would leave the list of platforms, and be offered neither for a new site nor for one that moves. To keep new sites off it, lock it.', array('%name' => $node->title));
+  }
+  if ($node->type == 'site' && defined('HOSTING_SITE_DELETED') && isset($node->site_status) && $node->site_status != HOSTING_SITE_DELETED) {
+    return t('Site %name cannot be unpublished: it would leave the list of sites and go on working. To take it off the web, disable it.', array('%name' => $node->title));
+  }
+  if ($node->type == 'client') {
+    return t('Client %name cannot be unpublished: its sites and its people would go on as before, and not every list of clients would offer it any more.', array('%name' => $node->title));
+  }
+  if ($node->type == 'package' && function_exists('hosting_package_is_used') && hosting_package_is_used($node->nid)) {
+    return t('Package %name cannot be unpublished: a platform or a site uses it, and an install profile that is not published is offered neither for a new site nor for one that moves.', array('%name' => $node->title));
   }
   return FALSE;
 }

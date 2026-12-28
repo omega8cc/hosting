@@ -351,6 +351,41 @@ function hosting_site_insert(&$node) {
 }
 
 /**
+ * Implements hook_node_submit().
+ */
+function hosting_site_node_submit($node, $form, &$form_state) {
+  if ($node->type == 'site' && !empty($node->nid) && isset($form['#node']->title)) {
+    // For hosting_site_node_presave(): saved by the form, opened under this name.
+    $node->form_title = $form['#node']->title;
+  }
+}
+
+/**
+ * Implements hook_node_presave().
+ *
+ * The form of a site carries what only a task decides, as it was when the form
+ * was loaded. A task that ends in that moment has written it anew: taken from
+ * the locked row, its platform, status and database stay.
+ */
+function hosting_site_node_presave($node) {
+  if ($node->type != 'site' || empty($node->nid) || !isset($node->form_title)) {
+    return;
+  }
+  $now = db_query('SELECT n.title, s.db_server, s.db_name, s.platform, s.profile, s.language AS site_language, s.last_cron, s.cron_key, s.status AS site_status, s.verified
+    FROM {node} n INNER JOIN {hosting_site} s ON s.vid = n.vid WHERE n.nid = :nid FOR UPDATE', array(':nid' => $node->nid))->fetchAssoc();
+  if ($now) {
+    if ($now['title'] === $node->form_title) {
+      // Not renamed meanwhile: as the form gives it.
+      unset($now['title']);
+    }
+    foreach ($now as $name => $value) {
+      $node->$name = is_numeric($value) ? (int) $value : $value;
+    }
+  }
+  unset($node->form_title);
+}
+
+/**
  * Implements hook_node_insert().
  */
 function hosting_site_node_insert($node) {

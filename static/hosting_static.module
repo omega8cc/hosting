@@ -1133,6 +1133,7 @@ function hosting_static_post_hosting_static_rename_task($task, $data) {
   $site->verified = REQUEST_TIME;
   $site->no_verify = TRUE;
   node_save($site);
+  hosting_task_node_stamp($site);
   $task->ref = $site;
   hosting_static_copy_save($site->nid, array('promoted' => REQUEST_TIME));
 

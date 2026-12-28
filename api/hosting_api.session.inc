@@ -8,7 +8,9 @@
  * POST session: a name, a password and the visitor's address for a token.
  *
  * An account with a second step gives a code as well: the one of its app, or a
- * recovery code. The token is shown this once. The table keeps only its hash.
+ * recovery code. One that has to have a second step and has none signs in to set
+ * it up, and to nothing else. The token is shown this once. The table keeps only
+ * its hash.
  */
 function hosting_api_session_start($request) {
   $body = $request['body'];
@@ -52,9 +54,6 @@ function hosting_api_session_start($request) {
     hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
   }
   hosting_api_check_open_for_person(TRUE);
-  // Last, because a right code is used up by it.
-  hosting_api_check_second_factor($account, isset($body['code']) ? $body['code'] : '');
-
   $token = bin2hex(drupal_random_bytes(32));
   $row = (object) array(
     'token_hash' => hash_hmac('sha256', $token, hosting_api_box_key()),
@@ -63,7 +62,19 @@ function hosting_api_session_start($request) {
     'created' => REQUEST_TIME,
     'used' => REQUEST_TIME,
   );
-  drupal_write_record('hosting_api_token', $row);
+  // Not while a second step is being stored: that ends the sign-ins there are,
+  // and one that had asked for no code would come behind it.
+  module_load_include('inc', 'hosting_api', 'hosting_api.write');
+  $lock = hosting_api_second_step_lock($account->uid);
+  hosting_api_lock($lock);
+  try {
+    // Last, because a right code is used up by it.
+    hosting_api_check_second_factor($account, isset($body['code']) ? $body['code'] : '');
+    drupal_write_record('hosting_api_token', $row);
+  }
+  finally {
+    lock_release($lock);
+  }
 
   // As Drupal does at every sign-in: a one-time login link sent before it
   // stops working.
@@ -100,7 +111,15 @@ function hosting_api_session_end($request) {
  * What a person is told about their own account and sign-in.
  */
 function hosting_api_session_facts($account, $sign_in) {
-  module_load_include('inc', 'hosting_api', 'hosting_api.read');
+  module_load_include('inc', 'hosting_api', 'hosting_api.client');
+  if (hosting_api_lacks_second_step($account)) {
+    // Its token opens nothing that this could tell about, and the password alone
+    // is not enough to read the address in the account.
+    $facts = array('only' => 'second_step', 'clients' => array(), 'may' => (object) array()) + hosting_api_session_times($account, $sign_in);
+    unset($facts['user']['mail']);
+    return $facts;
+  }
+  module_load_include('inc', 'hosting_api', 'hosting_api.platform');
   $clients = array();
   foreach (array_keys(hosting_get_client_from_user($account->uid)) as $nid) {
     $client = hosting_api_reference($nid);
@@ -110,20 +129,41 @@ function hosting_api_session_facts($account, $sign_in) {
     }
   }
   return array(
-    'user' => array(
-      'uid' => (int) $account->uid,
-      'name' => $account->name,
-      'mail' => $account->mail,
-    ),
+    // Whether the sign-in is good for one thing alone.
+    'only' => NULL,
     // The person's own clients.
     'clients' => $clients,
     // Which of the panel's lists are open to this person.
     'may' => array(
       'list_sites' => user_access('view site'),
+      'make_site' => hosting_menu_access('site', 'site'),
+      // One task for several sites at once.
+      'bulk' => user_access('view site') && user_access('administer sites'),
       'list_tasks' => user_access('access task logs'),
+      'list_platforms' => user_access('view platform'),
+      'bulk_platforms' => (bool) hosting_api_platform_bulk_types(),
+      'make_platform' => hosting_api_page_is_open('node/add/platform'),
+      'list_clients' => user_access('view client'),
+      'make_client' => hosting_api_page_is_open('node/add/client'),
+      'list_people' => hosting_api_page_is_open('admin/people'),
+      'change_name' => user_access('change own username') || user_access('administer users'),
+    ),
+  ) + hosting_api_session_times($account, $sign_in);
+}
+
+/**
+ * Who a sign-in belongs to, and until when it lasts.
+ */
+function hosting_api_session_times($account, $sign_in) {
+  return array(
+    'user' => array(
+      'uid' => (int) $account->uid,
+      'name' => $account->name,
+      'mail' => $account->mail,
     ),
     'signed_in' => (int) $sign_in->created,
-    'ends_without_a_call' => (int) $sign_in->used + HOSTING_API_IDLE,
+    // The same: a sign-in lasts as long as one in the panel, used or not.
+    'ends_without_a_call' => (int) $sign_in->created + HOSTING_API_TOTAL,
     'ends_at_the_latest' => (int) $sign_in->created + HOSTING_API_TOTAL,
   );
 }
@@ -197,7 +237,8 @@ function hosting_api_check_second_factor($account, $code) {
       hosting_api_refuse('too_many_attempts', 'Too many wrong codes. Try again later.');
 
     case 'not set up':
-      hosting_api_refuse('not_allowed', 'This account has to set up two-factor sign-in in the control panel first.');
+      // The token opens nothing but the set-up, see hosting_api_resume_sign_in().
+      return;
 
     default:
       hosting_api_refuse('second_factor_needed', 'The second step of the sign-in cannot be checked here. Sign in to the control panel itself.');

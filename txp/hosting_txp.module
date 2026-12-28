@@ -232,8 +232,8 @@ function hosting_txp_post_hosting_txp_rename_task($task, $data) {
     $site->redirection = FALSE;
     $site->verified = REQUEST_TIME;
     $site->no_verify = TRUE;
-    node_save($site);
-    $task->ref = $site;
+    hosting_task_ref_save($task);
+    $site = $task->ref;
 
     // Refresh the vhost and the site's recorded state under the new name.
     hosting_add_task($site->nid, 'verify');

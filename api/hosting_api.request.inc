@@ -65,6 +65,7 @@ function hosting_api_codes() {
     'sign_in_failed' => array(401, 'The user name or the password is wrong.'),
     'second_factor_needed' => array(401, 'This account needs a code as the second step of its sign-in.'),
     'not_allowed' => array(403, 'You may not do this.'),
+    'second_step_first' => array(403, 'This account has to set up two-factor sign-in first.'),
     'not_found' => array(404, 'There is nothing here, or nothing you may see.'),
     'changed' => array(409, 'This was changed in the meantime.'),
     'task_running' => array(409, 'A task is running on it.'),
@@ -84,10 +85,33 @@ function hosting_api_codes() {
 }
 
 /**
+ * The parts of the interface that are there, for "has" in GET status.
+ *
+ * A program asks for the word of a part and never for the version, so the parts
+ * may come in any order.
+ */
+function hosting_api_parts() {
+  return array(
+    'overview',
+    'find',
+    'any_task',
+    'bulk',
+    'site_rest',
+    'clients',
+    'people',
+    'second_step',
+    'platforms',
+    'packages',
+    'whole_platform',
+    'static_copies',
+  );
+}
+
+/**
  * Every address of the interface.
  *
- * Keyed by method and path, where % is a number: of a node, or behind
- * "backups" of a backup. Each names:
+ * Keyed by method and path, where % is a number: of a node, behind "backups" of
+ * a backup, or behind "people" of an account. Each names:
  * - file: the include file that holds the callback, hosting_api.<file>.inc.
  * - callback: gets the request and returns the data of the answer.
  * - query, body: the fields it takes. Any other is refused by its name.
@@ -95,42 +119,108 @@ function hosting_api_codes() {
  * - always: TRUE where it answers whatever the panel's state is.
  * - in maintenance: TRUE where it answers to everybody signed in while the
  *   panel is in maintenance mode.
- * - write: the type of node its path names, or 'account' where it names none.
- *   Such a call needs a request key and goes through hosting_api_write(), one at
- *   a time for each such thing.
+ * - write: the type of node its path names, 'person' where it names an account,
+ *   or 'account' where it names none. Such a call needs a request key and goes
+ *   through hosting_api_write(), one at a time for each such thing.
+ * - lock: a word all calls share that come one at a time whoever makes them, and
+ *   the function that refuses who may not make one, asked before they wait.
  * - asks password: TRUE where the current password is among what is sent.
+ * - second step: TRUE where it answers to who has to set up a second step of
+ *   the sign-in before anything else.
  */
 function hosting_api_routes() {
   // What a site has. Which of them a person may set is for the site form.
   $site = array(
     'title', 'client', 'profile', 'platform', 'language', 'db_server',
     'aliases', 'redirection', 'cron_interval', 'basic_auth', 'ssl', 'git',
+    'civicrm',
+  );
+  // What a platform has: the fields of every way to build one.
+  $platform = array(
+    'name', 'path', 'web_server', 'built', 'makefile', 'makefile_working_copy',
+    'managed_repository', 'managed_docroot', 'managed_reference', 'managed_pull', 'managed_close_old_webhook',
+    'git_repository', 'git_reference', 'git_docroot',
+    'composer_project', 'composer_version', 'composer_docroot',
+    'composer_git_repository', 'composer_git_reference', 'composer_git_docroot',
   );
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
     'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address', 'code'), 'open' => TRUE),
-    'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE),
+    'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE, 'second step' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
-    'GET sites' => array('file' => 'read', 'callback' => 'hosting_api_read_sites', 'query' => array('after')),
+    'GET overview' => array('file' => 'list', 'callback' => 'hosting_api_overview'),
+    'GET find' => array('file' => 'list', 'callback' => 'hosting_api_find', 'query' => array('name')),
+    'GET sites' => array('file' => 'list', 'callback' => 'hosting_api_list_sites', 'query' => array('name', 'state', 'kind', 'client', 'platform', 'profile', 'order', 'after', 'rows')),
     'POST sites' => array('file' => 'site', 'callback' => 'hosting_api_site_create', 'body' => $site, 'write' => 'account'),
-    'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site'),
+    'POST sites/tasks' => array('file' => 'bulk', 'callback' => 'hosting_api_bulk_sites', 'body' => array('type', 'sites', 'all', 'expect', 'confirm', 'next'), 'write' => 'account'),
+    'GET sites/%' => array('file' => 'read', 'callback' => 'hosting_api_read_site', 'query' => array('with')),
     'POST sites/%' => array('file' => 'site', 'callback' => 'hosting_api_site_edit', 'body' => array_merge(array('revision'), $site), 'write' => 'site'),
-    'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after')),
+    'GET sites/%/civicrm-key' => array('file' => 'facts', 'callback' => 'hosting_api_read_civicrm_key'),
+    'GET sites/%/webhook' => array('file' => 'facts', 'callback' => 'hosting_api_read_webhook'),
+    'POST sites/%/remove-record' => array('file' => 'facts', 'callback' => 'hosting_api_remove_record', 'body' => array('confirm'), 'write' => 'site'),
+    'GET sites/%/backups' => array('file' => 'read', 'callback' => 'hosting_api_read_site_backups', 'query' => array('after', 'rows')),
     'POST sites/%/backups/%/export' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export', 'write' => 'site'),
     'POST sites/%/backups/%/export/remove' => array('file' => 'backup', 'callback' => 'hosting_api_backup_export_remove', 'write' => 'site'),
     'GET sites/%/backups/%/file' => array('file' => 'backup', 'callback' => 'hosting_api_backup_read', 'query' => array('from')),
+    'GET sites/%/backups/%/place' => array('file' => 'backup', 'callback' => 'hosting_api_backup_place'),
     'GET sites/%/tasks/available' => array('file' => 'task', 'callback' => 'hosting_api_task_available', 'query' => array('type')),
-    'POST sites/%/tasks' => array('file' => 'task', 'callback' => 'hosting_api_task_queue', 'body' => array('type', 'arguments'), 'write' => 'site'),
+    'POST sites/%/tasks' => array('file' => 'task', 'callback' => 'hosting_api_task_queue', 'body' => array('type', 'arguments', 'confirm'), 'write' => 'site'),
     'GET sites/%/options/migrate' => array('file' => 'task', 'callback' => 'hosting_api_task_targets'),
     'POST sites/%/login-link' => array('file' => 'task', 'callback' => 'hosting_api_task_login_link', 'write' => 'site'),
     'GET options/site' => array('file' => 'site', 'callback' => 'hosting_api_site_options', 'query' => array('profile', 'platform')),
-    'GET tasks' => array('file' => 'read', 'callback' => 'hosting_api_read_tasks', 'query' => array('after', 'site')),
+    'GET tasks' => array('file' => 'list', 'callback' => 'hosting_api_list_tasks', 'query' => array('state', 'type', 'since', 'by', 'site', 'object', 'order', 'after', 'rows')),
     'GET tasks/%' => array('file' => 'read', 'callback' => 'hosting_api_read_task'),
     'GET tasks/%/log' => array('file' => 'read', 'callback' => 'hosting_api_read_task_log', 'query' => array('after')),
     'POST tasks/%/cancel' => array('file' => 'task', 'callback' => 'hosting_api_task_cancel', 'write' => 'task'),
-    'POST tasks/%/retry' => array('file' => 'task', 'callback' => 'hosting_api_task_retry', 'write' => 'task'),
+    'POST tasks/%/retry' => array('file' => 'task', 'callback' => 'hosting_api_task_retry', 'body' => array('confirm'), 'write' => 'task'),
+    'POST tasks/%/update-status' => array('file' => 'task', 'callback' => 'hosting_api_task_update_status', 'write' => 'task'),
+    'GET platforms/%/tasks/available' => array('file' => 'task', 'callback' => 'hosting_api_task_available', 'query' => array('type')),
+    'POST platforms/%/tasks' => array('file' => 'task', 'callback' => 'hosting_api_task_queue', 'body' => array('type', 'arguments', 'confirm'), 'write' => 'platform'),
     'POST account/password' => array('file' => 'account', 'callback' => 'hosting_api_account_password', 'body' => array('current', 'password'), 'write' => 'account', 'asks password' => TRUE),
     'POST account/email' => array('file' => 'account', 'callback' => 'hosting_api_account_email', 'body' => array('current', 'mail'), 'write' => 'account', 'asks password' => TRUE),
+    // Clients, and the platforms they may use.
+    'GET clients' => array('file' => 'client', 'callback' => 'hosting_api_client_list', 'query' => array('name', 'after', 'rows')),
+    'POST clients' => array('file' => 'client', 'callback' => 'hosting_api_client_create', 'body' => array('name', 'internal_name', 'mail'), 'write' => 'account', 'lock' => array('clients', 'hosting_api_client_check_may_create')),
+    'GET clients/%' => array('file' => 'client', 'callback' => 'hosting_api_client_read'),
+    'POST clients/%' => array('file' => 'client', 'callback' => 'hosting_api_client_edit', 'body' => array('revision', 'name', 'internal_name', 'add_person', 'remove_people'), 'write' => 'client'),
+    'POST clients/%/delete' => array('file' => 'client', 'callback' => 'hosting_api_client_delete', 'body' => array('confirm'), 'write' => 'client'),
+    'GET options/client' => array('file' => 'client', 'callback' => 'hosting_api_client_options'),
+    'GET platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_read'),
+    'POST platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_edit', 'body' => array('revision', 'add', 'remove'), 'write' => 'platform'),
+    // Platforms. One field for each control of the panel's form.
+    'GET platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_list', 'query' => array('name', 'kind', 'state', 'order', 'after', 'rows')),
+    'POST platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_create', 'body' => $platform, 'write' => 'account', 'lock' => array('platforms', 'hosting_api_platform_check_may_create')),
+    'POST platforms/tasks' => array('file' => 'platform', 'callback' => 'hosting_api_platform_bulk', 'body' => array('type', 'platforms', 'all', 'expect', 'confirm', 'next'), 'write' => 'account'),
+    'GET platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_read', 'query' => array('with')),
+    'POST platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_edit', 'body' => array_merge(array('revision'), $platform), 'write' => 'platform'),
+    'GET platforms/%/webhook' => array('file' => 'platform', 'callback' => 'hosting_api_platform_webhook'),
+    'POST platforms/%/remove-record' => array('file' => 'platform', 'callback' => 'hosting_api_platform_remove_record', 'body' => array('confirm'), 'write' => 'platform'),
+    'GET options/platform' => array('file' => 'platform', 'callback' => 'hosting_api_platform_options'),
+    // A whole platform at once.
+    'GET platforms/%/upgrade-all' => array('file' => 'whole', 'callback' => 'hosting_api_whole_upgrade_read'),
+    'POST platforms/%/upgrade-all' => array('file' => 'whole', 'callback' => 'hosting_api_whole_upgrade_start', 'body' => array('to', 'build_mode', 'build_version', 'build_scope', 'build_level', 'build_security', 'build_name'), 'write' => 'platform'),
+    'GET platforms/%/move-sites' => array('file' => 'whole', 'callback' => 'hosting_api_whole_move_read', 'query' => array('to', 'after')),
+    'POST platforms/%/move-sites' => array('file' => 'whole', 'callback' => 'hosting_api_whole_move_start', 'body' => array('to', 'sites', 'record', 'next'), 'write' => 'platform'),
+    'GET platforms/%/packages' => array('file' => 'package', 'callback' => 'hosting_api_package_platform', 'query' => array('name', 'type', 'after', 'rows', 'state')),
+    'GET sites/%/packages' => array('file' => 'package', 'callback' => 'hosting_api_package_site', 'query' => array('name', 'type', 'state', 'after', 'rows')),
+    'GET sites/%/options/migrate/%' => array('file' => 'package', 'callback' => 'hosting_api_package_compare'),
+    // People: the accounts of the panel. None of them takes a role.
+    'GET people' => array('file' => 'people', 'callback' => 'hosting_api_person_list', 'query' => array('name', 'status', 'role', 'after', 'rows')),
+    'POST people' => array('file' => 'people', 'callback' => 'hosting_api_person_create', 'body' => array('name', 'mail', 'password', 'active', 'notify'), 'write' => 'account', 'lock' => array('people', 'hosting_api_person_check_may_create')),
+    'GET people/%' => array('file' => 'people', 'callback' => 'hosting_api_person_read'),
+    'POST people/%' => array('file' => 'people', 'callback' => 'hosting_api_person_edit', 'body' => array('revision', 'name', 'mail', 'password', 'active'), 'write' => 'person'),
+    'POST people/tasks' => array('file' => 'people', 'callback' => 'hosting_api_person_several', 'body' => array('type', 'people'), 'write' => 'account', 'lock' => array('people', 'hosting_api_person_check_may_list')),
+    'POST people/%/cancel' => array('file' => 'people', 'callback' => 'hosting_api_person_cancel', 'body' => array('way', 'confirm'), 'write' => 'person'),
+    'GET options/person' => array('file' => 'people', 'callback' => 'hosting_api_person_options'),
+    'POST account/name' => array('file' => 'people', 'callback' => 'hosting_api_person_own_name', 'body' => array('name'), 'write' => 'account'),
+    // The own second step. Three of the calls store nothing, so they need no
+    // request key and leave no record: a key and codes are in their answers.
+    'GET account/second-step' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_read', 'second step' => TRUE),
+    'POST account/second-step/begin' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_begin', 'body' => array('current'), 'second step' => TRUE),
+    'POST account/second-step/check' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_check', 'body' => array('setup', 'code', 'address'), 'second step' => TRUE),
+    'POST account/second-step/codes' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_codes', 'body' => array('current')),
+    'POST account/second-step/finish' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_finish', 'body' => array('setup'), 'write' => 'account', 'second step' => TRUE),
+    'POST account/second-step/off' => array('file' => 'second_step', 'callback' => 'hosting_api_second_step_off', 'body' => array('current'), 'write' => 'account', 'asks password' => TRUE),
   );
 }
 
@@ -140,6 +230,9 @@ function hosting_api_routes() {
 function hosting_api_answer_call() {
   // Nothing of a call goes into a browser session, a message least of all.
   drupal_save_session(FALSE);
+  // Some room for the last answer of a call that has used up its memory.
+  $GLOBALS['hosting_api_room'] = str_repeat(' ', 1048576);
+  register_shutdown_function('hosting_api_answer_broken');
   try {
     hosting_api_answer(200, hosting_api_call());
   }
@@ -166,13 +259,39 @@ function hosting_api_answer_call() {
 }
 
 /**
+ * Answers a call that PHP itself has ended: out of memory, and before PHP 7 any
+ * error in the code.
+ *
+ * Nothing it wrote stays: the database takes back what was not finished as soon
+ * as the first connection goes.
+ */
+function hosting_api_answer_broken() {
+  $error = error_get_last();
+  if (!$error || !in_array($error['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_RECOVERABLE_ERROR)) || headers_sent() || !empty($GLOBALS['hosting_api_sent'])) {
+    return;
+  }
+  unset($GLOBALS['hosting_api_room']);
+  // The reason is not to go with the change it ended.
+  Database::closeConnection();
+  $reason = substr((string) strtok($error['message'], "\n"), 0, 500);
+  hosting_api_send(500, hosting_api_failed(new ErrorException($reason, 0, $error['type'], $error['file'], $error['line'])));
+}
+
+/**
  * Answers "failed" with a number that finds the reason.
+ */
+function hosting_api_answer_failed($e) {
+  hosting_api_answer(500, hosting_api_failed($e));
+}
+
+/**
+ * Keeps the reason of a failure and returns the answer with its number.
  *
  * The reason is kept in a table of this module: BOA switches Drupal's logs off
  * on its panels, and their PHP can write into no log of the server. The words
  * of a database error can hold what was sent, so only its numbers are kept.
  */
-function hosting_api_answer_failed($e) {
+function hosting_api_failed($e) {
   $reference = substr(bin2hex(drupal_random_bytes(8)), 0, 12);
   $facts = array(
     '%reference' => $reference,
@@ -204,20 +323,28 @@ function hosting_api_answer_failed($e) {
   catch (Exception $ignored) {
     // As above.
   }
-  hosting_api_answer(500, array(
+  return array(
     'ok' => FALSE,
     'error' => array(
       'code' => 'failed',
       'message' => 'Something went wrong. Give this reference to the operator of the server: ' . $reference . '.',
       'reference' => $reference,
     ),
-  ));
+  );
 }
 
 /**
  * Sends an answer and ends the request.
  */
 function hosting_api_answer($http, $answer) {
+  hosting_api_send($http, $answer);
+  drupal_exit();
+}
+
+/**
+ * Sends an answer.
+ */
+function hosting_api_send($http, $answer) {
   // Whatever a module or a PHP notice printed on the way is no part of it.
   if (ob_get_level() && ob_get_length()) {
     ob_clean();
@@ -238,7 +365,7 @@ function hosting_api_answer($http, $answer) {
   drupal_add_http_header('X-Content-Type-Options', 'nosniff');
   hosting_api_no_cache();
   print $text;
-  drupal_exit();
+  $GLOBALS['hosting_api_sent'] = TRUE;
 }
 
 /**
@@ -260,7 +387,7 @@ function hosting_api_call() {
   // Whoever has not signed in is told so before the panel's state.
   $request = array('address' => $address, 'args' => $args, 'token' => $token, 'sign_in' => NULL);
   if (empty($route['open'])) {
-    $request['sign_in'] = hosting_api_resume_sign_in($token);
+    $request['sign_in'] = hosting_api_resume_sign_in($token, !empty($route['second step']));
   }
   if (empty($route['always'])) {
     hosting_api_check_open_for_person(empty($route['open']) && empty($route['in maintenance']));
@@ -431,10 +558,13 @@ function hosting_api_check_open_for_person($maintenance) {
 /**
  * The account a token belongs to, as whom the rest of the call runs.
  *
+ * @param bool $set_up
+ *   Whether the call is one for who has to set up a second step first.
+ *
  * @return object
  *   The row of the sign-in.
  */
-function hosting_api_resume_sign_in($token) {
+function hosting_api_resume_sign_in($token, $set_up = FALSE) {
   if ($token === '') {
     hosting_api_refuse('signed_out');
   }
@@ -445,7 +575,7 @@ function hosting_api_resume_sign_in($token) {
     hosting_api_refuse('signed_out');
   }
   $account = FALSE;
-  if ($row->created > REQUEST_TIME - HOSTING_API_TOTAL && $row->used > REQUEST_TIME - HOSTING_API_IDLE) {
+  if ($row->created > REQUEST_TIME - HOSTING_API_TOTAL) {
     $account = hosting_api_act_as($row->uid);
   }
   // Another password, set in the panel or by Drush, is another stored hash.
@@ -453,26 +583,31 @@ function hosting_api_resume_sign_in($token) {
     hosting_api_forget($row);
     hosting_api_refuse('signed_out');
   }
-  // Whoever has to have a second step by now, and has none, gets as far here as
-  // in the panel. A new sign-in says what to do.
-  if (function_exists('tfa_basic_tfa_required') && variable_get('tfa_enabled', 0)
-    && tfa_basic_tfa_required($account) && !tfa_basic_enrolled($account)) {
-    hosting_api_forget($row);
-    hosting_api_refuse('signed_out');
-  }
   if (!user_access('use the panel interface')) {
     hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
   }
-  if ($row->used <= REQUEST_TIME - 60) {
-    try {
-      db_update('hosting_api_token')->fields(array('used' => REQUEST_TIME))->condition('tid', $row->tid)->execute();
-      $row->used = REQUEST_TIME;
-    }
-    catch (PDOException $e) {
-      // A database that takes no writes: the sign-in ends a little earlier.
-    }
+  // Whoever has to have a second step and has none gets as far here as in the
+  // panel: to setting it up, and out. Asked at each call, also of a sign-in from
+  // before the server wanted it.
+  if (!$set_up && hosting_api_lacks_second_step($account)) {
+    hosting_api_refuse('second_step_first');
   }
   return $row;
+}
+
+/**
+ * The lock a sign-in, a try of a code and the storing of a second step share.
+ */
+function hosting_api_second_step_lock($uid) {
+  return 'hosting_api:second_step:' . $uid;
+}
+
+/**
+ * Whether an account has to have a second step of its sign-in and has none.
+ */
+function hosting_api_lacks_second_step($account) {
+  return function_exists('tfa_basic_tfa_required') && variable_get('tfa_enabled', 0)
+    && tfa_basic_tfa_required($account) && !tfa_basic_enrolled($account);
 }
 
 /**
@@ -493,7 +628,7 @@ function hosting_api_act_as($uid) {
   }
   drupal_save_session(FALSE);
   $GLOBALS['user'] = $account;
-  foreach (array('user_access', 'user_role_permissions', 'node_access', 'node_access_grants', 'node_access_view_all_nodes', 'hosting_client_node_grants') as $kept) {
+  foreach (array('user_access', 'user_role_permissions', 'node_access', 'node_access_grants', 'node_access_view_all_nodes', 'hosting_client_node_grants', 'menu_get_item') as $kept) {
     drupal_static_reset($kept);
   }
   return $account;

@@ -426,3 +426,18 @@ function hosting_client_update_7005() {
     ->condition('user', db_select('users', 'u')->fields('u', array('uid')), 'NOT IN')
     ->execute();
 }
+
+/**
+ * Take deleted clients off the lists of platforms other clients are on.
+ *
+ * Where a list has no other client its lines stay: without them the platform
+ * would open to every client. The Clients tab of the platform shows them.
+ */
+function hosting_client_update_7006() {
+  // Updates run without hook_init, which defines the admin client.
+  hosting_init();
+  $gone = db_query('SELECT DISTINCT a.cid FROM {hosting_platform_client_access} a LEFT JOIN {node} n ON n.nid = a.cid AND n.type = :type WHERE n.nid IS NULL', array(':type' => 'client'))->fetchCol();
+  if ($gone) {
+    hosting_client_leave_platforms($gone);
+  }
+}

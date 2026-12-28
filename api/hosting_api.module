@@ -17,17 +17,12 @@
 /**
  * The version of what the interface offers, not of the panel.
  */
-define('HOSTING_API_VERSION', '1.0');
-
-/**
- * A sign-in ends this many seconds after its last call.
- */
-define('HOSTING_API_IDLE', 1800);
+define('HOSTING_API_VERSION', '1.1');
 
 /**
  * A sign-in ends this many seconds after it began, whatever happens.
  */
-define('HOSTING_API_TOTAL', 43200);
+define('HOSTING_API_TOTAL', 86400);
 
 /**
  * Implements hook_permission().
@@ -132,6 +127,27 @@ function hosting_api_no_cache() {
 }
 
 /**
+ * Implements hook_preprocess_page().
+ *
+ * A link in the header to the program that shows the panel in its own way, for
+ * who may use it. The server's administrator says where it is. That word comes
+ * along when the panel moves to another server, the server's key does not:
+ * without one there is nobody at that address yet.
+ */
+function hosting_api_preprocess_page(&$variables) {
+  $address = variable_get('hosting_api_interface', '');
+  if (hosting_api_box_key() === '' || !is_string($address) || !preg_match('#^(?:https:/)?/[^/\s]#', $address) || user_is_anonymous() || !user_access('use the panel interface')) {
+    return;
+  }
+  $variables['main_menu'] = empty($variables['main_menu']) ? array() : $variables['main_menu'];
+  $variables['main_menu']['hosting-api-interface'] = array(
+    'title' => t('New panel'),
+    'href' => $address[0] === '/' ? $GLOBALS['base_root'] . $address : $address,
+    'external' => TRUE,
+  );
+}
+
+/**
  * Implements hook_menu_site_status_alter().
  *
  * While the panel is offline the interface still answers, and says why it
@@ -185,6 +201,156 @@ function hosting_api_tfa_basic_set_up($account) {
 }
 
 /**
+ * Implements hook_user_update().
+ *
+ * The sign-ins of a blocked account end with its browser sessions. Refused as
+ * long as it is blocked, they would open again once it is not.
+ */
+function hosting_api_user_update(&$edit, $account, $category) {
+  if (empty($account->status)) {
+    db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+  }
+}
+
+/**
+ * Implements hook_user_delete().
+ */
+function hosting_api_user_delete($account) {
+  db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+}
+
+/**
+ * Implements hook_hosting_queues().
+ *
+ * Started by the panel's dispatcher when it is due, and only then: a run that
+ * finds nothing to do costs a start of the panel.
+ */
+function hosting_api_hosting_queues() {
+  $queues = array();
+  if (db_table_exists('hosting_api_newer_event')) {
+    module_load_include('inc', 'hosting_api', 'hosting_api.newer');
+    $queues['api_newer'] = array(
+      'name' => t('Newer releases'),
+      'description' => t('Look which sites the Upgrade could take to a newer release, for the new panel.'),
+      'type' => HOSTING_QUEUE_TYPE_BATCH,
+      'frequency' => 30,
+      'total_items' => hosting_api_newer_due() ? 1 : 0,
+      'min_threads' => 1,
+      'max_threads' => 1,
+      'singular' => t('judgement'),
+      'plural' => t('judgements'),
+    );
+  }
+  return $queues;
+}
+
+/**
+ * The queue: see hosting_api.newer.inc.
+ */
+function hosting_api_newer_queue() {
+  module_load_include('inc', 'hosting_api', 'hosting_api.newer');
+  if (hosting_api_newer_due()) {
+    hosting_api_newer_refresh();
+  }
+}
+
+/**
+ * Notes a change after which some sites could go elsewhere than before.
+ *
+ * A row of its own and no counter: one that is changed by a long transaction
+ * would hold up everybody else's.
+ */
+function hosting_api_newer_changed($nid) {
+  try {
+    db_insert('hosting_api_newer_event')->fields(array('nid' => $nid, 'created' => time()))->execute();
+  }
+  catch (PDOException $e) {
+    // The panel runs new code before its tables are brought up to it, and
+    // nobody's task or save fails for this.
+  }
+}
+
+/**
+ * The tasks that change neither a site nor its code.
+ */
+function hosting_api_newer_idle() {
+  return array('login-reset', 'flush_cache', 'backup-delete');
+}
+
+/**
+ * Implements hook_hosting_task_update_status().
+ *
+ * Every task that has ended, but the idle ones.
+ */
+function hosting_api_hosting_task_update_status($task, $status) {
+  if (in_array($status, array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING)) || in_array($task->task_type, hosting_api_newer_idle())) {
+    return;
+  }
+  hosting_api_newer_changed($task->rid);
+  if (in_array($task->task_type, array('migrate', 'drupal_upgrade', 'drupal_upgrade_return', 'restore', 'disable', 'delete'))) {
+    // What was said of it was of another place: nothing until it is judged.
+    try {
+      db_delete('hosting_api_newer')->condition('nid', $task->rid)->execute();
+    }
+    catch (PDOException $e) {
+      // As above.
+    }
+  }
+}
+
+/**
+ * Implements hook_hosting_task_reaped().
+ *
+ * One that was cut off can have moved the site, or half of it.
+ */
+function hosting_api_hosting_task_reaped($task) {
+  hosting_api_hosting_task_update_status($task, HOSTING_TASK_ERROR);
+}
+
+/**
+ * Implements hook_node_insert().
+ */
+function hosting_api_node_insert($node) {
+  hosting_api_node_update($node);
+}
+
+/**
+ * Implements hook_node_update().
+ */
+function hosting_api_node_update($node) {
+  if (in_array($node->type, array('site', 'platform'))) {
+    hosting_api_newer_changed($node->nid);
+  }
+}
+
+/**
+ * Implements hook_node_delete().
+ */
+function hosting_api_node_delete($node) {
+  // With a client its lists of platforms go.
+  if (in_array($node->type, array('site', 'platform', 'client'))) {
+    hosting_api_newer_changed($node->nid);
+  }
+}
+
+/**
+ * Implements hook_form_FORM_ID_alter().
+ *
+ * The clients of a platform are saved without the platform.
+ */
+function hosting_api_form_hosting_client_platform_access_form_alter(&$form, &$form_state) {
+  // The button has a handler of its own, and those of the form never run.
+  $form['apply']['#submit'][] = 'hosting_api_newer_clients_saved';
+}
+
+/**
+ * Submit handler for the clients of a platform.
+ */
+function hosting_api_newer_clients_saved($form, &$form_state) {
+  hosting_api_newer_changed($form_state['build_info']['args'][0]->nid);
+}
+
+/**
  * Implements hook_cron().
  *
  * Ended sign-ins go. Of a request, the answer is kept for a day and the record
@@ -192,15 +358,17 @@ function hosting_api_tfa_basic_set_up($account) {
  */
 function hosting_api_cron() {
   db_delete('hosting_api_token')
-    ->condition(db_or()
-      ->condition('created', REQUEST_TIME - HOSTING_API_TOTAL, '<=')
-      ->condition('used', REQUEST_TIME - HOSTING_API_IDLE, '<='))
+    ->condition('created', REQUEST_TIME - HOSTING_API_TOTAL, '<=')
     ->execute();
   db_update('hosting_api_request')
     ->fields(array('answer' => NULL))
     ->condition('created', REQUEST_TIME - 86400, '<')
     ->isNotNull('answer')
     ->execute();
+  if (db_table_exists('hosting_api_newer_event')) {
+    module_load_include('inc', 'hosting_api', 'hosting_api.newer');
+    hosting_api_newer_forget();
+  }
   $tables = array('hosting_api_request', 'hosting_api_failure');
   foreach (array_filter($tables, 'db_table_exists') as $table) {
     db_delete($table)

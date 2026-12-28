@@ -9,6 +9,7 @@
  */
 
 module_load_include('inc', 'hosting_api', 'hosting_api.read');
+module_load_include('inc', 'hosting_api', 'hosting_api.client');
 
 /**
  * What a caller may send for a site, and where the site form has it.
@@ -42,6 +43,12 @@ function hosting_api_site_fields() {
     'git.repository' => array('git][repo_url', 'text'),
     'git.reference' => array('git][git_ref', 'text'),
     'git.pull' => array('git][pull_method', array('disabled' => 0, 'queue' => 1, 'webhook' => 2, 'manual' => 3)),
+    // Once done it is not taken back: this is only ever TRUE.
+    'git.close_old_webhook' => array('git][pull_old_end', 'yes'),
+    // NULL for what the panel has as the usual, 0 for never.
+    'civicrm.every' => array('civicrm_cron_interval', 'number', '0', array(0 => '-1')),
+    // NULL for a new one.
+    'civicrm.key' => array('civicrm_sitekey', 'text', ''),
   );
 }
 
@@ -61,6 +68,7 @@ function hosting_api_site_options($request) {
     }
   }
   $choices = hosting_api_site_choose($sent);
+  $choices['platform'] = hosting_api_site_platforms($sent['profile'], $choices['platform']);
   $controls = hosting_api_site_form_controls(hosting_api_site_blank(), hosting_api_site_values($sent));
   $fields = array();
   foreach (hosting_api_site_offer($controls) as $name => $offer) {
@@ -71,6 +79,12 @@ function hosting_api_site_options($request) {
       }));
     }
     $fields[$name] = $offer;
+  }
+  if (isset($fields['profile'])) {
+    $fields['profile']['choices'] = hosting_api_site_tell_profiles($fields['profile']['choices']);
+  }
+  if (isset($fields['platform'])) {
+    $fields['platform']['choices'] = hosting_api_site_tell_platforms($fields['platform']['choices']);
   }
   if (isset($fields['client'])) {
     $fields['client'] = hosting_api_site_clients();
@@ -232,14 +246,18 @@ function hosting_api_site_sent($body) {
       $right = is_int($value) && $value >= 0;
       $say = 'This has to be a number.';
     }
+    elseif ($kind === 'yes') {
+      $right = $value === TRUE;
+      $say = 'This can only be true.';
+    }
     elseif ($kind === 'list') {
       // An empty text is no name, as on the form; "0" would be lost there.
       $right = is_array($value) && array_values($value) === $value && array_filter($value, 'is_string') === $value && !in_array('0', $value, TRUE);
       $say = 'This has to be a list of names.';
     }
     else {
-      $right = is_string($value);
-      $say = 'This has to be a text.';
+      $right = is_string($value) && ($name !== 'civicrm.key' || trim($value) !== '');
+      $say = $name === 'civicrm.key' ? 'This has to be a text, or null for a new key.' : 'This has to be a text.';
     }
     if (!$right) {
       $wrong[$name] = $say;
@@ -267,8 +285,11 @@ function hosting_api_site_values($sent, $site = NULL) {
     elseif ($name === 'client') {
       $value = hosting_api_site_client_value($value, $site);
     }
+    elseif (is_int($value) && isset($known[$name][3][$value])) {
+      $value = $known[$name][3][$value];
+    }
     // A browser sends texts, and Drupal takes the number 0 for nothing chosen.
-    drupal_array_set_nested_value($values, explode('][', $known[$name][0]), is_int($value) ? (string) $value : $value);
+    drupal_array_set_nested_value($values, explode('][', $known[$name][0]), is_int($value) || $value === TRUE ? (string) $value : $value);
   }
   return $values;
 }
@@ -304,11 +325,19 @@ function hosting_api_site_choose(&$sent) {
   $node->profile = isset($sent['profile']) ? $sent['profile'] : hosting_get_default_profile();
   if (isset($sent['platform'])) {
     $node->platform = $sent['platform'];
+    if (!isset($sent['profile'])) {
+      // One this platform has: nobody who names the platform alone means one
+      // it lacks. Of a platform that is closed to this person none is known.
+      $there = hosting_site_available_options((object) array('type' => 'site'), $sent['platform']);
+      if ($there['profile'] && !in_array($node->profile, $there['profile'])) {
+        $node->profile = $there['profile'][0];
+      }
+    }
   }
-  $offered = hosting_site_available_options($node);
+  $offered = hosting_api_site_offered($node);
   if (!isset($sent['profile']) && $offered['profile'] && !in_array($node->profile, $offered['profile'])) {
     $node->profile = $offered['profile'][0];
-    $offered = hosting_site_available_options($node);
+    $offered = hosting_api_site_offered($node);
   }
   $choices = array(
     'profile' => $offered['profile'],
@@ -327,6 +356,113 @@ function hosting_api_site_choose(&$sent) {
     }
   }
   return $choices;
+}
+
+/**
+ * What the panel offers for a new site, without the platform it runs on.
+ */
+function hosting_api_site_offered($node) {
+  $offered = hosting_site_available_options($node);
+  $offered['platform'] = array_values(array_diff($offered['platform'], array_keys(hosting_panel_platforms())));
+  return $offered;
+}
+
+/**
+ * The platforms this person may choose for a new site of a profile.
+ *
+ * Drupal and Backdrop share a profile's name, and the panel checks a choice
+ * against the platforms of one system: that of the platform chosen. Its form
+ * shows those of both, and so does this list. One of each further system is
+ * asked for as if it were chosen, and brings the others of that system; what
+ * the panel keeps out of its lists stays out of this one.
+ *
+ * @param int $profile
+ *   The profile.
+ * @param array $platforms
+ *   The platforms of the system already chosen.
+ *
+ * @return array
+ *   The numbers of all of them.
+ */
+function hosting_api_site_platforms($profile, $platforms) {
+  $account = user_load($GLOBALS['user']->uid);
+  foreach (hosting_site_open_platforms(array_keys(hosting_get_profile_platforms($profile)), $account) as $nid) {
+    if (!in_array($nid, $platforms)) {
+      $offered = hosting_api_site_offered((object) array('type' => 'site', 'profile' => $profile, 'platform' => $nid));
+      if (in_array($nid, $offered['platform'])) {
+        $platforms = array_merge($platforms, array_diff($offered['platform'], $platforms));
+      }
+    }
+  }
+  return $platforms;
+}
+
+/**
+ * Says of each profile offered which system it is of.
+ *
+ * NULL for one of several systems: which it is hangs on the platform then.
+ */
+function hosting_api_site_tell_profiles($choices) {
+  $kinds = array();
+  foreach ($choices as $choice) {
+    $kinds[$choice['value']] = array();
+  }
+  if ($kinds) {
+    $rows = db_query('SELECT DISTINCT i.package_id, i.rid FROM {hosting_package_instance} i INNER JOIN {hosting_platform} p ON p.nid = i.rid INNER JOIN {node} n ON n.vid = p.vid WHERE i.package_id IN (:profiles) AND p.status = :status', array(
+      ':profiles' => array_keys($kinds),
+      ':status' => HOSTING_PLATFORM_ENABLED,
+    ))->fetchAll();
+    $platforms = array();
+    foreach ($rows as $row) {
+      $platforms[$row->rid] = $row->rid;
+    }
+    $open = array_flip(hosting_site_open_platforms($platforms, user_load($GLOBALS['user']->uid)));
+    foreach ($rows as $row) {
+      if (isset($open[$row->rid])) {
+        $kinds[$row->package_id][hosting_api_kind($row->rid)] = TRUE;
+      }
+    }
+  }
+  foreach ($choices as $i => $choice) {
+    $found = $kinds[$choice['value']];
+    $choices[$i]['kind'] = count($found) === 1 ? key($found) : NULL;
+  }
+  return $choices;
+}
+
+/**
+ * Says of each platform offered its system, who built it and how many sites of
+ * those this person may see are on it.
+ */
+function hosting_api_site_tell_platforms($choices) {
+  module_load_include('inc', 'hosting_api', 'hosting_api.list');
+  $nids = array();
+  foreach ($choices as $choice) {
+    $nids[] = $choice['value'];
+  }
+  if (!$nids) {
+    return $choices;
+  }
+  $paths = db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid WHERE p.nid IN (:nids)', array(':nids' => $nids))->fetchAllKeyed();
+  $query = hosting_api_sites_query()->condition('s.platform', $nids, 'IN')->fields('s', array('platform'))->groupBy('s.platform');
+  $query->addExpression('COUNT(n.nid)', 'sites');
+  $sites = user_access('view site') ? $query->execute()->fetchAllKeyed() : NULL;
+  foreach ($choices as $i => $choice) {
+    $nid = $choice['value'];
+    $choices[$i] += array(
+      'kind' => hosting_api_kind($nid),
+      'place' => hosting_api_place(isset($paths[$nid]) ? $paths[$nid] : ''),
+      'sites' => $sites === NULL ? NULL : (isset($sites[$nid]) ? (int) $sites[$nid] : 0),
+    );
+  }
+  return $choices;
+}
+
+/**
+ * Whose code a platform is: "own" of the account, or built by the host.
+ */
+function hosting_api_place($path) {
+  return strpos($path, hosting_api_account_folder() . '/static/') === 0 ? 'own' : 'host';
 }
 
 /**
@@ -407,7 +543,7 @@ function hosting_api_site_form_controls($node, $values) {
     foreach (element_children($element) as $key) {
       $child = $element[$key];
       $shut = (isset($child['#access']) && !$child['#access']) || !empty($child['#disabled']);
-      if (!$shut && isset($child['#type']) && in_array($child['#type'], array('textfield', 'select', 'radios'))) {
+      if (!$shut && isset($child['#type']) && in_array($child['#type'], array('textfield', 'select', 'radios', 'checkbox'))) {
         $controls[implode('][', $child['#parents'])] = $child;
       }
       elseif (!$shut) {
@@ -437,11 +573,17 @@ function hosting_api_site_offer($controls) {
       if (isset($field[2]) && (string) $value === $field[2]) {
         return NULL;
       }
+      if (isset($field[3]) && in_array((string) $value, $field[3], TRUE)) {
+        return array_search((string) $value, $field[3], TRUE);
+      }
       return $words ? (isset($words[$value]) ? $words[$value] : NULL) : ($numbers ? (int) $value : hosting_api_text($value));
     };
     $value = $controls[$control]['#value'];
     // FALSE is what a site without a redirection loads as.
     $offer[$name] = array('value' => strlen((string) $value) ? $say($value) : NULL);
+    if ($field[1] === 'yes') {
+      $offer[$name] = array('value' => (bool) $value);
+    }
     if (isset($controls[$control]['#options'])) {
       $offer[$name]['choices'] = array();
       foreach ($controls[$control]['#options'] as $option => $label) {
@@ -457,14 +599,24 @@ function hosting_api_site_offer($controls) {
   if (isset($offer['git.repository'])) {
     // An address with a login in it is not given, only that there is one.
     $address = (string) $offer['git.repository']['value'];
-    $plain = strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address);
-    $offer['git.repository'] = array('value' => $address !== '' && $plain ? $address : NULL, 'is_set' => $address !== '');
+    $offer['git.repository'] = array('value' => $address !== '' ? hosting_api_git_address($address) : NULL, 'is_set' => $address !== '');
+  }
+  if (isset($offer['civicrm.key'])) {
+    $offer['civicrm.key'] = array('value' => NULL, 'is_set' => $offer['civicrm.key']['value'] !== NULL);
   }
   if (isset($offer['basic_auth.password'])) {
     // Whether there is one, never which.
     $offer['basic_auth.password'] = array('value' => NULL, 'is_set' => $offer['basic_auth.password']['value'] !== NULL);
   }
   return $offer;
+}
+
+/**
+ * The address of a repository, or NULL when there is a login in it.
+ */
+function hosting_api_git_address($address) {
+  $told = hosting_api_address($address);
+  return $told['hidden'] ? NULL : $address;
 }
 
 /**
@@ -526,6 +678,12 @@ function hosting_api_site_revision($site, $aliases = NULL, $branch = NULL) {
   }
   foreach (array_merge(array('repo_url', 'pull_method'), $branch ? array('git_ref') : array()) as $name) {
     $state[$name] = empty($site->git[$name]) ? '' : (string) $site->git[$name];
+  }
+  if (isset($site->civicrm_version)) {
+    // Only here, so that the marks of all other sites stay what they were.
+    foreach (array('civicrm_cron_interval', 'civicrm_sitekey') as $name) {
+      $state[$name] = empty($site->$name) ? '' : (string) $site->$name;
+    }
   }
   // With a key the caller does not have: a password is among them.
   return substr(hash_hmac('sha256', json_encode($state), drupal_get_private_key()), 0, 32);

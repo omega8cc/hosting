@@ -112,6 +112,11 @@ function hosting_site_drush_context_import($context, &$node) {
 function drush_hosting_site_pre_hosting_task($task) {
   $task = &drush_get_context('HOSTING_TASK');
 
+  if ($task->task_type == 'import') {
+    // Asked now: the backend runs a waiting Verify within the Import.
+    $task->ref_edited = (bool) hosting_task_queued_nid($task->rid, 'verify');
+  }
+
   if ($task->task_type == 'restore') {
     if (!hosting_site_task_backups_are_own($task->rid, 'restore', $task->task_args)) {
       return drush_set_error('HOSTING_BACKUP_NOT_OF_SITE', dt('The backup this task names is not a backup of this site: nothing was restored.'));
@@ -225,7 +230,7 @@ function hosting_site_post_hosting_install_task($task, $data) {
     if (!empty($context['cron_key'])) {
       $task->ref->cron_key = $context['cron_key'];
     }
-    node_save($task->ref);
+    hosting_task_ref_save($task);
 
     if ($context['login_link']) {
       if (!empty($context['grav_admin_password'])) {
@@ -281,7 +286,7 @@ function hosting_site_hosting_install_task_rollback($task, $data) {
   else {
     $task->ref->no_verify = TRUE;
     $task->ref->site_status = HOSTING_SITE_DISABLED;
-    node_save($task->ref);
+    hosting_task_ref_save($task);
   }
 }
 
@@ -295,7 +300,7 @@ function hosting_site_post_hosting_disable_task($task, $data) {
   }
   $task->ref->site_status = HOSTING_SITE_DISABLED;
   $task->ref->no_verify = TRUE;
-  node_save($task->ref);
+  hosting_task_ref_save($task);
 
   // Record the backup created during disable.
   $task->task_args['description'] = t('Pre-disable backup');
@@ -319,7 +324,7 @@ function hosting_site_post_hosting_restore_task($task, $data) {
     && $data['self']['db_name'] !== $task->ref->db_name) {
     $task->ref->db_name = $data['self']['db_name'];
     $task->ref->no_verify = TRUE;
-    node_save($task->ref);
+    hosting_task_ref_save($task);
   }
   drush_set_context('HOSTING_SITE_RESTORE_RECORDED', TRUE);
 }
@@ -352,7 +357,7 @@ function hosting_site_hosting_restore_task_rollback($task, $data) {
 function hosting_site_post_hosting_enable_task($task, $data) {
   $task->ref->site_status = HOSTING_SITE_ENABLED;
   $task->ref->no_verify = TRUE;
-  node_save($task->ref);
+  hosting_task_ref_save($task);
 }
 
 /**
@@ -362,8 +367,8 @@ function hosting_site_post_hosting_delete_task($task, $data) {
   if ($task->ref->type == 'site') {
     $task->ref->site_status = HOSTING_SITE_DELETED;
     $task->ref->no_verify = TRUE;
+    hosting_task_ref_save($task);
     hosting_context_delete($task->ref->nid);
-    node_save($task->ref);
 
     // Nothing queued for this site may run against its gone context.
     $cancelled = hosting_task_cancel_queued($task->ref->nid, 'the site was deleted', $task->nid);
@@ -400,8 +405,8 @@ function hosting_site_post_hosting_leftover_purge_task($task, $data) {
 
   $task->ref->site_status = HOSTING_SITE_DELETED;
   $task->ref->no_verify = TRUE;
+  hosting_task_ref_save($task);
   hosting_context_delete($nid);
-  node_save($task->ref);
   variable_del('hosting_leftover_site_' . $nid);
 
   if (!empty($info['platform']) && !empty($info['leftover'])) {
@@ -438,17 +443,61 @@ function hosting_site_post_hosting_backup_task($task, $data) {
 
 
 /**
+ * What a person has changed on a site that is being imported, of the fields an
+ * Import writes and the site's form has.
+ *
+ * Changed since the Import began, or before it while it waited: the Verify of
+ * that save waited as well (ref_edited), and what the site had got by then is
+ * newer than what the backend knows. The default client is what a site found
+ * on the server has before its Import, and nobody's choice.
+ */
+function hosting_site_edited_since($task) {
+  $edited = array();
+  $now = node_load($task->rid, NULL, TRUE);
+  if (empty($task->ref_begun) || !is_object($now)) {
+    return $edited;
+  }
+  foreach (array('client', 'aliases', 'redirection', 'http_basic_auth_username', 'http_basic_auth_password', 'http_basic_auth_message', 'http_basic_auth_whitelist') as $name) {
+    $old = isset($task->ref_begun->$name) ? $task->ref_begun->$name : NULL;
+    $new = isset($now->$name) ? $now->$name : NULL;
+    // As text: "0123" is another password than "123".
+    $same = (is_array($old) || is_array($new)) ? array_values((array) $old) === array_values((array) $new) : (string) $old === (string) $new;
+    $given = !empty($task->ref_edited) && !empty($new) && ($name != 'client' || $new != hosting_get_default_client());
+    if (!$same || $given) {
+      $edited[$name] = $new;
+    }
+  }
+  return $edited;
+}
+
+/**
  * Implements hook_post_hosting_import_task().
  */
 function hosting_site_post_hosting_import_task($task, $data) {
+  // The import takes the client, the aliases and the password of the site from
+  // the backend, which knows nothing of an edit saved since the task began.
+  $transaction = hosting_task_node_lock($task->rid);
+  $edited = hosting_site_edited_since($task);
   $site_nid = hosting_drush_import($task->ref->hosting_name);
 
   // Update the site node with the database name.
-  $node = node_load($site_nid);
+  $node = node_load($site_nid, NULL, TRUE);
+  hosting_task_ref_lay($task, $node);
   if (isset($data['self']['db_name'])) {
     $node->db_name = $data['self']['db_name'];
   }
+  if (isset($edited['aliases'])) {
+    // Beside the names found on the server, less those taken away.
+    $gone = array_diff((array) $task->ref_begun->aliases, (array) $edited['aliases']);
+    $found = !empty($node->aliases) && is_array($node->aliases) ? array_diff($node->aliases, $gone) : array();
+    $edited['aliases'] = array_values(array_unique(array_merge($found, (array) $edited['aliases'])));
+  }
+  foreach ($edited as $name => $value) {
+    $node->$name = $value;
+  }
   node_save($node);
+  hosting_task_node_stamp($node);
+  unset($transaction);
 
   $packages = $data['context']['packages'];
   hosting_package_sync($packages);
@@ -468,7 +517,7 @@ function hosting_site_post_hosting_verify_task($task, $data) {
     if (!empty($data['context']['cron_key'])) {
       $task->ref->cron_key = $data['context']['cron_key'];
     }
-    node_save($task->ref);
+    hosting_task_ref_save($task);
 
     $context = $data['context'];
     $packages = $context['packages'];
@@ -484,7 +533,7 @@ function hosting_site_hosting_verify_task_rollback($task, $data) {
   if ($task->ref->type == 'site') {
     $task->ref->no_verify = TRUE;
     $task->ref->verified = 0;
-    node_save($task->ref);
+    hosting_task_ref_save($task);
   }
 }
 
@@ -496,7 +545,7 @@ function hosting_site_hosting_import_task_rollback($task, $data) {
     $task->ref->no_verify = TRUE;
     $task->ref->verified = 0;
     $task->ref->site_status = HOSTING_SITE_DISABLED;
-    node_save($task->ref);
+    hosting_task_ref_save($task);
   }
 }
 
@@ -506,7 +555,7 @@ function hosting_site_hosting_import_task_rollback($task, $data) {
 function hosting_site_post_hosting_login_reset_task($task, $data) {
   if ($task->ref->type == 'site') {
     $task->ref->no_verify = TRUE;
-    node_save($task->ref);
+    hosting_task_ref_save($task);
 
     $context = $data['context'];
     if ($context['login_link']) {
