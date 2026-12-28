@@ -213,7 +213,7 @@ function hosting_api_whole_move_state($platform) {
   if (!db_query_range('SELECT 1 FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.platform = :nid AND s.status = :enabled AND s.verified > 0', 0, 1, array(':nid' => $platform->nid, ':enabled' => HOSTING_SITE_ENABLED))->fetchField()) {
     $why = 'This platform does not have any sites that can be migrated.';
   }
-  elseif (!array_diff_key(hosting_api_whole_move_others(), hosting_api_platform_panels(), array($platform->nid => 1))) {
+  elseif (!array_diff_key(hosting_api_whole_move_others(), hosting_panel_platforms(), array($platform->nid => 1))) {
     $why = 'There are no alternate platforms to migrate to.';
   }
   return array('open' => $why === NULL, 'why' => $why);

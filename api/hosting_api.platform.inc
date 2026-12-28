@@ -516,7 +516,7 @@ function hosting_api_platform_rows($rows) {
   $releases = hosting_api_platform_releases($nids);
   $built = hosting_api_platform_built($makefiles);
   $newer = hosting_api_newer_of($nids, TRUE);
-  $panels = hosting_api_platform_panels();
+  $panels = hosting_panel_platforms();
   $tasks = user_access('access task logs') ? hosting_api_last_tasks($nids) : array();
   // As the panel's list counts them: every one that is there, whoever looks.
   $sites = db_query('SELECT s.platform, COUNT(s.nid) FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status <> :deleted AND s.platform IN (:nids) GROUP BY s.platform', array(':deleted' => HOSTING_SITE_DELETED, ':nids' => $nids))->fetchAllKeyed();

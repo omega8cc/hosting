@@ -429,7 +429,7 @@ function hosting_api_task_retry($request) {
   $fields = isset($types[$task->task_type]) ? $types[$task->task_type] : array();
   $target = isset($task->task_args['target_platform']) ? $task->task_args['target_platform'] : NULL;
   if ($target !== NULL && isset($fields['target_platform']) && $fields['target_platform'][1] !== 'upgrade') {
-    $panels = hosting_api_platform_panels();
+    $panels = hosting_panel_platforms();
     $open = $fields['target_platform'][1] === 'platform' ? hosting_site_platform_is_open(node_load($target), $GLOBALS['user']) : hosting_migrate_target_is_offered($object, $target);
     if (!$open || isset($panels[$target])) {
       hosting_api_refuse('not_allowed', 'The platform this task was for is not open to this site and to you now. Start a new one.');
@@ -488,7 +488,7 @@ function hosting_api_task_targets($request) {
   // the old code.
   $left = function_exists('hosting_tasks_extra_drupal_upgrade_left_platforms') ? hosting_tasks_extra_drupal_upgrade_left_platforms($site) : array();
   // The platform the panel runs on is no place for a site.
-  $targets = array_diff_key(hosting_migrate_targets($site), hosting_api_platform_panels());
+  $targets = array_diff_key(hosting_migrate_targets($site), hosting_panel_platforms());
   hosting_api_read_objects(array_keys($targets));
   $platforms = array();
   foreach ($targets as $nid => $target) {
@@ -769,7 +769,7 @@ function hosting_api_task_values($sent, $fields) {
  */
 function hosting_api_task_submit($node, $type, $sent, $fields) {
   $to = isset($sent['target_platform']) && $sent['target_platform'] !== 'build' ? $sent['target_platform'] : 0;
-  $panels = hosting_api_platform_panels();
+  $panels = hosting_panel_platforms();
   if (isset($panels[$to])) {
     hosting_api_refuse('invalid', '', array('arguments.target_platform' => 'This site cannot go to the platform you have chosen. Please choose one from the list.'));
   }
@@ -1037,7 +1037,7 @@ function hosting_api_task_offer($fields, $controls) {
       $facts['choices'] = array();
       // The platform the panel runs on is no place for a site, whatever the
       // panel's own form lists.
-      $panels = $name === 'target_platform' ? hosting_api_platform_panels() : array();
+      $panels = $name === 'target_platform' ? hosting_panel_platforms() : array();
       foreach ($found['#options'] as $option => $label) {
         if (!isset($panels[$option])) {
           $facts['choices'][] = array('value' => $say($option), 'label' => hosting_api_task_words($label));

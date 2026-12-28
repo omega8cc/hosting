@@ -180,7 +180,7 @@ function hosting_api_newer_judge() {
   $rows = array();
   // To these not everybody may go.
   $kept_to = array_flip(db_query('SELECT DISTINCT pid FROM {hosting_platform_client_access}')->fetchCol());
-  $panels = hosting_api_platform_panels();
+  $panels = hosting_panel_platforms();
   $on = array();
   foreach (db_query('SELECT n.nid, s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid WHERE s.status = :enabled ORDER BY s.platform, n.nid', array(':enabled' => HOSTING_SITE_ENABLED)) as $row) {
     if (!isset($panels[$row->platform]) && !hosting_site_is_leftover($row->nid)) {

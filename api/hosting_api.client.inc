@@ -546,33 +546,8 @@ function hosting_api_client_platform($nid) {
  * Whether the panel runs on a platform.
  */
 function hosting_api_is_panel_platform($platform) {
-  if (isset($platform->publish_path) && rtrim($platform->publish_path, '/') === DRUPAL_ROOT) {
-    return TRUE;
-  }
-  return (bool) db_query("SELECT s.nid FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.platform = :nid AND s.status <> :deleted AND p.short_name = 'hostmaster'", array(
-    ':nid' => $platform->nid,
-    ':deleted' => HOSTING_SITE_DELETED,
-  ))->fetchField();
-}
-
-/**
- * The platforms the panel runs on, keyed by number.
- *
- * They are no place for a site, whatever a form of the panel lists.
- */
-function hosting_api_platform_panels() {
-  $panels = &drupal_static(__FUNCTION__);
-  if (!isset($panels)) {
-    // One question for every platform: hosting_api_is_panel_platform() of each.
-    $panels = array();
-    foreach (db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid') as $row) {
-      if (rtrim($row->publish_path, '/') === DRUPAL_ROOT) {
-        $panels[$row->nid] = TRUE;
-      }
-    }
-    $panels += array_fill_keys(db_query("SELECT DISTINCT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.status <> :deleted AND p.short_name = 'hostmaster'", array(':deleted' => HOSTING_SITE_DELETED))->fetchCol(), TRUE);
-  }
-  return $panels;
+  $panels = hosting_panel_platforms();
+  return isset($panels[$platform->nid]);
 }
 
 /**

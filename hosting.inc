@@ -201,3 +201,24 @@ function hosting_get_hostmaster_platform_nid() {
     return $hostmaster_site->platform;
   }
 }
+
+/**
+ * The platforms the panel runs on, keyed by number.
+ *
+ * They are no place for a site, whatever a form lists. Told by their folder and
+ * by the panel's site on them: the variable that names that site can be empty,
+ * or name a record that is gone.
+ */
+function hosting_panel_platforms() {
+  $panels = &drupal_static(__FUNCTION__);
+  if (!isset($panels)) {
+    $panels = array();
+    foreach (db_query('SELECT p.nid, p.publish_path FROM {hosting_platform} p INNER JOIN {node} n ON n.vid = p.vid') as $row) {
+      if (rtrim($row->publish_path, '/') === DRUPAL_ROOT) {
+        $panels[$row->nid] = TRUE;
+      }
+    }
+    $panels += array_fill_keys(db_query("SELECT DISTINCT s.platform FROM {hosting_site} s INNER JOIN {node} n ON n.vid = s.vid INNER JOIN {hosting_package} p ON p.nid = s.profile WHERE s.status <> :deleted AND p.short_name = 'hostmaster'", array(':deleted' => HOSTING_SITE_DELETED))->fetchCol(), TRUE);
+  }
+  return $panels;
+}

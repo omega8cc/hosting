@@ -363,7 +363,7 @@ function hosting_api_site_choose(&$sent) {
  */
 function hosting_api_site_offered($node) {
   $offered = hosting_site_available_options($node);
-  $offered['platform'] = array_values(array_diff($offered['platform'], array_keys(hosting_api_platform_panels())));
+  $offered['platform'] = array_values(array_diff($offered['platform'], array_keys(hosting_panel_platforms())));
   return $offered;
 }
 
