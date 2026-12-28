@@ -381,8 +381,8 @@ function hosting_form_user_multiple_cancel_confirm_alter(&$form, &$form_state) {
 }
 
 /**
- * Takes only a way the form offers, and the one that deletes a person's records
- * only where each of them may go.
+ * Takes only a way the form offers, and those that delete or unpublish a
+ * person's records only where that may be done with each of them.
  *
  * The ways are single radio buttons, whose value Drupal takes as it comes.
  */
@@ -392,21 +392,22 @@ function hosting_user_cancel_validate($form, &$form_state) {
     form_set_error('user_cancel_method', t('Only your host cancels a person this way: it takes the records of that person along.'));
     return;
   }
-  if ($way === 'user_cancel_delete') {
-    $values = $form_state['values'];
-    $why = hosting_user_records_refusal(isset($values['accounts']) ? array_keys($values['accounts']) : array($values['_account']->uid));
-    if ($why !== FALSE) {
-      form_set_error('user_cancel_method', $why);
-    }
+  // The list's form comes without people when all of them are gone by now.
+  $values = $form_state['values'];
+  $uids = isset($values['accounts']) ? array_keys($values['accounts']) : (isset($values['_account']->uid) ? array($values['_account']->uid) : array());
+  $why = hosting_user_records_refusal($uids, $way);
+  if ($why !== FALSE) {
+    form_set_error('user_cancel_method', $why);
   }
 }
 
 /**
- * Page callback: user_cancel_confirm(), for whose records may all go.
+ * Page callback: user_cancel_confirm(), where the way that was chosen may be
+ * gone with all of the person's records.
  */
 function hosting_user_cancel_confirm($account, $timestamp = 0, $hashed_pass = '') {
-  if (isset($account->data['user_cancel_method']) && $account->data['user_cancel_method'] == 'user_cancel_delete') {
-    $why = hosting_user_records_refusal(array($account->uid));
+  if (isset($account->data['user_cancel_method'])) {
+    $why = hosting_user_records_refusal(array($account->uid), $account->data['user_cancel_method']);
     if ($why !== FALSE) {
       drupal_set_message($why, 'error');
       drupal_goto('user/' . $account->uid);
@@ -416,25 +417,33 @@ function hosting_user_cancel_confirm($account, $timestamp = 0, $hashed_pass = ''
 }
 
 /**
- * The reason people may not be cancelled together with their records, if any.
+ * The reason people may not be cancelled in a way that takes their records
+ * along, if any.
  *
- * Drupal deletes every node a person is the author of then, and asks nothing
- * that a node's own delete asks.
+ * Drupal deletes or unpublishes every node a person is the author of then, and
+ * asks nothing that a node's own delete asks. Whoever queues a task is its
+ * author.
  *
  * @param array $uids
  *   Who is to be cancelled.
+ * @param string $way
+ *   Drupal's name of the way.
  *
  * @return string|false
- *   How many of the records have to stay, the first three reasons and what to
- *   do instead; FALSE when all of them may go.
+ *   How many of the records have to stay as they are, the first three reasons
+ *   and what to do instead; FALSE when nothing speaks against it.
  */
-function hosting_user_records_refusal(array $uids) {
-  $nids = $uids ? db_query("SELECT nid FROM {node} WHERE uid IN (:uids) AND type IN ('site', 'platform', 'client', 'server') ORDER BY nid", array(':uids' => $uids))->fetchCol() : array();
+function hosting_user_records_refusal(array $uids, $way) {
+  if (!$uids || !in_array($way, array('user_cancel_delete', 'user_cancel_block_unpublish'), TRUE)) {
+    return FALSE;
+  }
+  $delete = $way === 'user_cancel_delete';
+  $nids = db_query("SELECT nid FROM {node} WHERE uid IN (:uids) AND type IN ('site', 'platform', 'client', 'server', 'package') ORDER BY nid", array(':uids' => $uids))->fetchCol();
   $reasons = array();
   $count = 0;
   foreach (array_chunk($nids, 50) as $some) {
     foreach (node_load_multiple($some) as $node) {
-      $reason = hosting_node_delete_refusal($node, $nids);
+      $reason = $delete ? hosting_node_delete_refusal($node, $nids) : hosting_node_unpublish_refusal($node);
       if ($reason !== FALSE) {
         $count++;
         if ($count <= 3) {
@@ -445,15 +454,29 @@ function hosting_user_records_refusal(array $uids) {
     // One person can be the author of hundreds.
     entity_get_controller('node')->resetCache($some);
   }
-  if (!$count) {
+  // The tasks go with the content, too: one that waits for its turn or runs
+  // would be gone without a word, and with it an Install or a Migrate of a site.
+  $tasks = $delete && defined('HOSTING_TASK_QUEUED') ? (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE n.uid IN (:uids) AND t.task_status IN (:open)', array(
+    ':uids' => $uids,
+    ':open' => array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING),
+  ))->fetchField() : 0;
+  if (!$count && !$tasks) {
     return FALSE;
   }
-  if ($count > 3) {
-    $reasons[] = t('and @more', array('@more' => format_plural($count - 3, '1 more', '@count more')));
+  $why = '';
+  if ($count) {
+    if ($count > 3) {
+      $reasons[] = t('and @more', array('@more' => format_plural($count - 3, '1 more', '@count more')));
+    }
+    $why .= $delete
+      ? format_plural($count, '1 record would be deleted with the content and has to stay:', '@count records would be deleted with the content and have to stay:')
+      : format_plural($count, '1 record would be unpublished with the content and has to stay published:', '@count records would be unpublished with the content and have to stay published:');
+    $why .= theme('item_list', array('items' => $reasons));
   }
-  return format_plural($count, '1 record would be deleted with the content and has to stay:', '@count records would be deleted with the content and have to stay:')
-    . theme('item_list', array('items' => $reasons))
-    . t('Choose "Disable the account and keep its content", or the way that makes the content belong to the @anonymous user: both leave the records where they are.', array('@anonymous' => variable_get('anonymous', t('Anonymous'))));
+  if ($tasks) {
+    $why .= format_plural($tasks, '1 task that is waiting or running would be deleted with the content.', '@count tasks that are waiting or running would be deleted with the content.') . ' ';
+  }
+  return $why . t('Choose "Disable the account and keep its content", which leaves every record as it is, or the way that makes the content belong to the @anonymous user: the records stay, and each site and platform among them is verified once more.', array('@anonymous' => variable_get('anonymous', t('Anonymous'))));
 }
 
 /**
