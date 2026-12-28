@@ -421,8 +421,7 @@ function hosting_user_cancel_confirm($account, $timestamp = 0, $hashed_pass = ''
  * along, if any.
  *
  * Drupal deletes or unpublishes every node a person is the author of then, and
- * asks nothing that a node's own delete asks. Whoever queues a task is its
- * author.
+ * asks nothing that a node's own delete asks.
  *
  * @param array $uids
  *   Who is to be cancelled.
@@ -430,8 +429,8 @@ function hosting_user_cancel_confirm($account, $timestamp = 0, $hashed_pass = ''
  *   Drupal's name of the way.
  *
  * @return string|false
- *   How many of the records have to stay as they are, the first three reasons
- *   and what to do instead; FALSE when nothing speaks against it.
+ *   How many of the records and tasks have to stay as they are, the first
+ *   three reasons and what to do instead; FALSE when nothing speaks against it.
  */
 function hosting_user_records_refusal(array $uids, $way) {
   if (!$uids || !in_array($way, array('user_cancel_delete', 'user_cancel_block_unpublish'), TRUE)) {
@@ -454,13 +453,8 @@ function hosting_user_records_refusal(array $uids, $way) {
     // One person can be the author of hundreds.
     entity_get_controller('node')->resetCache($some);
   }
-  // The tasks go with the content, too: one that waits for its turn or runs
-  // would be gone without a word, and with it an Install or a Migrate of a site.
-  $tasks = $delete && defined('HOSTING_TASK_QUEUED') ? (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE n.uid IN (:uids) AND t.task_status IN (:open)', array(
-    ':uids' => $uids,
-    ':open' => array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING),
-  ))->fetchField() : 0;
-  if (!$count && !$tasks) {
+  $tasks = hosting_user_tasks_kept($uids, !$delete);
+  if (!$count && !$tasks['open'] && !$tasks['ended']) {
     return FALSE;
   }
   $why = '';
@@ -473,10 +467,61 @@ function hosting_user_records_refusal(array $uids, $way) {
       : format_plural($count, '1 record would be unpublished with the content and has to stay published:', '@count records would be unpublished with the content and have to stay published:');
     $why .= theme('item_list', array('items' => $reasons));
   }
-  if ($tasks) {
-    $why .= format_plural($tasks, '1 task that is waiting or running would be deleted with the content.', '@count tasks that are waiting or running would be deleted with the content.') . ' ';
+  if ($tasks['open']) {
+    $why .= ($delete
+      ? format_plural($tasks['open'], '1 task that is waiting or running would be deleted with the content.', '@count tasks that are waiting or running would be deleted with the content.')
+      : format_plural($tasks['open'], '1 task that is waiting or running would go on, out of the lists of tasks.', '@count tasks that are waiting or running would go on, out of the lists of tasks.')) . ' ';
   }
-  return $why . t('Choose "Disable the account and keep its content", which leaves every record as it is, or the way that makes the content belong to the @anonymous user: the records stay, and each site and platform among them is verified once more.', array('@anonymous' => variable_get('anonymous', t('Anonymous'))));
+  if ($tasks['ended']) {
+    $why .= ($delete
+      ? format_plural($tasks['ended'], '1 task that has ended, on a site, a platform or a server that stays, would be deleted with the content: with it its log, and the way back when it was an Upgrade.', '@count tasks that have ended, on sites, platforms or servers that stay, would be deleted with the content: with them their logs, and the way back after an Upgrade.')
+      : format_plural($tasks['ended'], '1 task that has ended, on a site, a platform or a server that stays, would leave the lists of tasks.', '@count tasks that have ended, on sites, platforms or servers that stay, would leave the lists of tasks.')) . ' ';
+  }
+  // The other ways take the author off a task or disable it, and an Upgrade,
+  // among others, asks for the rights of its author when it starts.
+  if ($tasks['open']) {
+    $why .= t('Before the account goes in any way, wait until what waits or runs has ended, or cancel what waits: a task whose author is disabled or gone can refuse to start.') . ' ';
+  }
+  return $why . t('Choose "Disable the account and keep its content", which leaves every record as it is, or the way that makes the content belong to the @anonymous user: the records stay, and each site, platform and server among them that is not deleted is verified once more.', array('@anonymous' => variable_get('anonymous', t('Anonymous'))));
+}
+
+/**
+ * How many tasks have to stay when some people go with their content.
+ *
+ * Whoever queues a task is its author, on whatever site it is. One that waits
+ * or runs would be gone without a word, and with it an Install or a Migrate.
+ * One that has ended is the history of its site, and what a way back after an
+ * Upgrade is known by; that of a record which goes along, or of a deleted site
+ * or platform, may go.
+ *
+ * @param array $uids
+ *   Who is to go.
+ * @param bool $published
+ *   Whether the published ones alone count: the others lose nothing when the
+ *   content is unpublished.
+ *
+ * @return array
+ *   'open' and 'ended', two numbers.
+ */
+function hosting_user_tasks_kept(array $uids, $published) {
+  $kept = array('open' => 0, 'ended' => 0);
+  if (!defined('HOSTING_TASK_QUEUED') || !defined('HOSTING_SITE_DELETED') || !defined('HOSTING_PLATFORM_DELETED')) {
+    return $kept;
+  }
+  $only = $published ? ' AND n.status = 1' : '';
+  $open = array(HOSTING_TASK_QUEUED, HOSTING_TASK_PROCESSING);
+  $kept['open'] = (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid WHERE n.uid IN (:uids) AND t.task_status IN (:open)' . $only, array(
+    ':uids' => $uids,
+    ':open' => $open,
+  ))->fetchField();
+  $kept['ended'] = (int) db_query('SELECT COUNT(*) FROM {hosting_task} t INNER JOIN {node} n ON n.vid = t.vid INNER JOIN {node} r ON r.nid = t.rid LEFT JOIN {hosting_site} s ON s.vid = r.vid LEFT JOIN {hosting_platform} p ON p.vid = r.vid WHERE n.uid IN (:uids) AND t.task_status NOT IN (:open) AND r.uid NOT IN (:own) AND (s.nid IS NULL OR s.status <> :site) AND (p.nid IS NULL OR p.status <> :platform)' . $only, array(
+    ':uids' => $uids,
+    ':open' => $open,
+    ':own' => $uids,
+    ':site' => HOSTING_SITE_DELETED,
+    ':platform' => HOSTING_PLATFORM_DELETED,
+  ))->fetchField();
+  return $kept;
 }
 
 /**
