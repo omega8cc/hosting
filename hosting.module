@@ -1567,41 +1567,38 @@ function hosting_form_node_delete_confirm_alter(&$form, &$form_state) {
 }
 
 /**
- * Implements hook_form_FORM_ID_alter() for node_multiple_delete_confirm.
- */
-function hosting_form_node_multiple_delete_confirm_alter(&$form, &$form_state) {
-  $nids = (isset($form['nodes']) && is_array($form['nodes'])) ? array_filter(array_keys($form['nodes']), 'is_numeric') : array();
-  $reasons = array();
-  foreach ($nids ? node_load_multiple($nids) : array() as $node) {
-    $reason = hosting_node_delete_refusal($node);
-    if ($reason !== FALSE) {
-      $reasons[] = $reason;
-    }
-  }
-  if ($reasons) {
-    hosting_node_delete_refuse_form($form, $reasons);
-  }
-}
-
-/**
  * Implements hook_form_FORM_ID_alter() for node_admin_content.
  *
- * The content list publishes, unpublishes and deletes whatever is ticked.
+ * The content list publishes, unpublishes and deletes whatever is ticked. The
+ * confirmation of a delete is the second step of this same form: it has no
+ * form ID of its own to alter.
  */
 function hosting_form_node_admin_content_alter(&$form, &$form_state) {
   if (isset($form['admin']['options']['submit']['#validate'])) {
     $form['admin']['options']['submit']['#validate'][] = 'hosting_node_admin_content_validate';
   }
+  elseif (isset($form['nodes'], $form['operation']['#value']) && $form['operation']['#value'] == 'delete') {
+    // The confirmation is kept until it is sent: asked again then.
+    $form['#validate'][] = 'hosting_node_admin_content_validate';
+  }
 }
 
 /**
- * Validate handler: the content list changes nothing that is the host's.
+ * Validate handler: the content list changes nothing that is the host's, and
+ * deletes only what the node's own delete would.
  */
 function hosting_node_admin_content_validate($form, &$form_state) {
-  $nids = !empty($form_state['values']['nodes']) ? array_filter($form_state['values']['nodes']) : array();
-  foreach ($nids ? node_load_multiple(array_keys($nids)) : array() as $node) {
-    if (hosting_host_keeps($node)) {
-      form_set_error('nodes][' . $node->nid, hosting_host_keeps_message($node));
+  $nids = !empty($form_state['values']['nodes']) ? array_keys(array_filter($form_state['values']['nodes'])) : array();
+  $delete = isset($form_state['values']['operation']) && $form_state['values']['operation'] == 'delete';
+  foreach ($nids ? node_load_multiple($nids) : array() as $node) {
+    if ($delete) {
+      $reason = hosting_node_delete_refusal($node);
+    }
+    else {
+      $reason = hosting_host_keeps($node) ? hosting_host_keeps_message($node) : FALSE;
+    }
+    if ($reason !== FALSE) {
+      form_set_error('nodes][' . $node->nid, $reason);
     }
   }
 }
