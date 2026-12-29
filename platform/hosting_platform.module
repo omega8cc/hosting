@@ -562,6 +562,12 @@ function hosting_platform_form(&$node) {
       }
     }
 
+    // An existing platform's folder can stand in the field whole: a slash in
+    // front of it is right there.
+    $what_to_type = $field_prefix === ''
+      ? t('No folder is shown in front of this field, so it takes the whole path, from the top of the server.')
+      : t('The panel puts the folder shown in front of this field before what you type, so type only the part after it. On a BOA account that is the part after <code>static/</code>, such as <code>platforms/mysite</code>. Do not begin with a slash: a path that begins with one is read from the top of the server.');
+
     $form['publish_path'] = array(
       '#type' => 'machine_name',
       '#machine_name' =>  array(
@@ -575,7 +581,7 @@ function hosting_platform_form(&$node) {
       '#title' => t('Platform Path'),
       '#weight' => -5,
       '#required' => TRUE,
-      '#description' => t('The absolute path on the filesystem where the sites will be hosted. This needs to be created manually and initialized before your platform works properly. It should be group writable: rwxrwxr-x. It also needs to be a unique path not already in use by any other platform on any server. Alternatively, you can specify a makefile below, and the platform will be created automatically if the path specified here does not exist. You are still required to enter the absolute path above, as it will be treated as the target directory by the makefile.', array('%commands' => "cd /var/aegir/platforms\ndrush dl drupal\n")),
+      '#description' => t('The folder where the sites will be hosted.') . ' ' . $what_to_type . ' ' . t('This folder needs to be created manually and initialized before your platform works properly. It should be group writable: rwxrwxr-x. No other platform on any server may use it already. Alternatively, you can specify a makefile below, and the platform will be created automatically if the folder given here does not exist. You are still required to give the folder here, as it will be treated as the target directory by the makefile.'),
       '#size' => 40,
       '#default_value' => $default_path,
       '#maxlength' => 255,
@@ -612,7 +618,7 @@ function hosting_platform_form(&$node) {
   $form['frommakefile']['makefile'] = array(
     '#type' => 'textfield',
     '#title' => t('Platform Makefile'),
-    '#description' => t('<b>Wait a moment!</b> Do not confuse this field with Platform Path field - you need to start typing Platform Name above to see the small Edit link and use it to edit otherwise auto-generated Platform Path, which is required when you are adding already created Platform directory (typically on site import). This Makefile field is for the absolute path on the filesystem or public URL of a makefile that will be used to create the Platform in the path auto-generated or specified above in the Platform Path field - note that its parent directory must exist and must be group writable: rwxrwxr-x. If the Platform directory already exists, the makefile will be ignored.'),
+    '#description' => t('<b>Wait a moment!</b> Do not confuse this field with Platform Path field - you need to start typing Platform Name above to see the small Edit link and use it to edit otherwise auto-generated Platform Path, which is required when you are adding already created Platform directory (typically on site import). This Makefile field is for the makefile itself - its own absolute path on the filesystem, or its public URL - that will be used to create the Platform in the path auto-generated or specified above in the Platform Path field - note that its parent directory must exist and must be group writable: rwxrwxr-x. If the Platform directory already exists, the makefile will be ignored.'),
     '#size' => 40,
     '#default_value' => isset($node->makefile) ? $node->makefile : NULL,
     '#maxlength' => 255,
