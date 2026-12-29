@@ -812,6 +812,19 @@ function hosting_api_address($address) {
 }
 
 /**
+ * What the reference of a site's or platform's code is a name of.
+ *
+ * @return string|null
+ *   "branch" or "tag"; "commit" where the code stands on neither, and the
+ *   reference is the last one it stood on. NULL until a task has read it, and
+ *   where the panel does not keep it yet.
+ */
+function hosting_api_git_kind($git) {
+  $kind = isset($git['git_ref_type']) ? $git['git_ref_type'] : '';
+  return in_array($kind, array('branch', 'tag', 'commit'), TRUE) ? $kind : NULL;
+}
+
+/**
  * A text of a form, plain and in one line.
  */
 function hosting_api_form_words($text) {

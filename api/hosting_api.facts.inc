@@ -103,6 +103,7 @@ function hosting_api_site_git($site) {
     'docroot' => $text('repo_docroot'),
     // NULL until the first Verify has read it.
     'reference' => $text('git_ref'),
+    'reference_kind' => hosting_api_git_kind($site->git),
     'last_pull' => $pull ? hosting_api_time($pull->last_pull) : NULL,
   );
 }

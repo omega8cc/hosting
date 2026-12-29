@@ -610,7 +610,11 @@ function hosting_api_platform_family($platform) {
  * The repository a platform's code comes from, or NULL.
  */
 function hosting_api_platform_git($platform, $built) {
+  // The panel follows the code of a managed one alone. Of the others it keeps
+  // the reference they were built from, and never what that is a name of.
+  $kind = NULL;
   if ($built === 'git_managed' && !empty($platform->git['repo_url'])) {
+    $kind = hosting_api_git_kind($platform->git);
     $address = hosting_api_address($platform->git['repo_url']);
     $said = array($platform->git['repo_path'], isset($platform->git['repo_docroot']) ? $platform->git['repo_docroot'] : '', $platform->git['git_ref']);
   }
@@ -629,7 +633,7 @@ function hosting_api_platform_git($platform, $built) {
   foreach ($said as $i => $text) {
     $said[$i] = strlen((string) $text) ? hosting_api_text($text) : NULL;
   }
-  return array('repository' => $address['value'], 'repository_hidden' => $address['hidden'], 'folder' => $said[0], 'docroot' => $said[1], 'reference' => $said[2]);
+  return array('repository' => $address['value'], 'repository_hidden' => $address['hidden'], 'folder' => $said[0], 'docroot' => $said[1], 'reference' => $said[2], 'reference_kind' => $kind);
 }
 
 /**
