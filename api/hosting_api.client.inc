@@ -627,6 +627,8 @@ function hosting_api_mark($values) {
 /**
  * Refuses a change of something that has changed since it was read.
  *
+ * @param string|array $revision
+ *   The one a change has to come with, or those it may come with.
  * @param callable $current
  *   Gives it as it is now.
  */
@@ -634,7 +636,7 @@ function hosting_api_check_revision($body, $revision, $current) {
   if (!isset($body['revision']) || !is_string($body['revision'])) {
     hosting_api_refuse('invalid', '', array('revision' => 'This field is needed: the revision of what you have read.'));
   }
-  if ($body['revision'] !== $revision) {
+  if (!in_array($body['revision'], (array) $revision, TRUE)) {
     hosting_api_refuse('changed', '', array(), $current());
   }
 }

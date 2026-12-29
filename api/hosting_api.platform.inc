@@ -113,7 +113,7 @@ function hosting_api_platform_edit($request) {
   module_load_include('inc', 'hosting_api', 'hosting_api.site');
   hosting_api_site_check_no_task($nid);
   $body = $request['body'];
-  hosting_api_check_revision($body, hosting_api_platform_revision($platform), function () use ($platform) {
+  hosting_api_check_revision($body, hosting_api_platform_revisions($platform), function () use ($platform) {
     return hosting_api_platform_editable($platform);
   });
   unset($body['revision']);
@@ -665,13 +665,25 @@ function hosting_api_platform_editable($platform) {
 }
 
 /**
+ * The marks an edit may come with: the platform's own, and the one it had
+ * before its first Verify, which ends the time in which the reference of its
+ * code is a person's to choose.
+ */
+function hosting_api_platform_revisions($platform) {
+  return array(hosting_api_platform_revision($platform), hosting_api_platform_revision($platform, TRUE));
+}
+
+/**
  * A mark of everything an edit can change: it differs when any of it does.
  *
- * A task moves the time of the last Verify and the state, so neither is in it.
+ * A task moves the time of the last Verify and the state, so neither is in it,
+ * nor is the reference of a managed one's code once a Git task may move that.
  */
-function hosting_api_platform_revision($platform) {
+function hosting_api_platform_revision($platform, $reference = NULL) {
+  // For as long as the platform form has the field.
+  $reference = $reference === NULL ? empty($platform->verified) : $reference;
   $state = array($platform->title, $platform->publish_path, $platform->web_server, $platform->makefile, $platform->make_working_copy, hosting_api_platform_way($platform));
-  foreach (array('repo_url', 'repo_docroot', 'git_ref', 'pull_method') as $name) {
+  foreach (array_merge(array('repo_url', 'repo_docroot'), $reference ? array('git_ref') : array(), array('pull_method')) as $name) {
     $state[] = isset($platform->git[$name]) ? $platform->git[$name] : '';
   }
   foreach (hosting_api_platform_fields() as $field) {
