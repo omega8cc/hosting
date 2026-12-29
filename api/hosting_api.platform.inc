@@ -113,7 +113,7 @@ function hosting_api_platform_edit($request) {
   module_load_include('inc', 'hosting_api', 'hosting_api.site');
   hosting_api_site_check_no_task($nid);
   $body = $request['body'];
-  hosting_api_check_revision($body, hosting_api_platform_revision($platform), function () use ($platform) {
+  hosting_api_check_revision($body, hosting_api_platform_revisions($platform), function () use ($platform) {
     return hosting_api_platform_editable($platform);
   });
   unset($body['revision']);
@@ -610,7 +610,11 @@ function hosting_api_platform_family($platform) {
  * The repository a platform's code comes from, or NULL.
  */
 function hosting_api_platform_git($platform, $built) {
+  // The panel follows the code of a managed one alone. Of the others it keeps
+  // the reference they were built from, and never what that is a name of.
+  $kind = NULL;
   if ($built === 'git_managed' && !empty($platform->git['repo_url'])) {
+    $kind = hosting_api_git_kind($platform->git);
     $address = hosting_api_address($platform->git['repo_url']);
     $said = array($platform->git['repo_path'], isset($platform->git['repo_docroot']) ? $platform->git['repo_docroot'] : '', $platform->git['git_ref']);
   }
@@ -629,7 +633,7 @@ function hosting_api_platform_git($platform, $built) {
   foreach ($said as $i => $text) {
     $said[$i] = strlen((string) $text) ? hosting_api_text($text) : NULL;
   }
-  return array('repository' => $address['value'], 'repository_hidden' => $address['hidden'], 'folder' => $said[0], 'docroot' => $said[1], 'reference' => $said[2]);
+  return array('repository' => $address['value'], 'repository_hidden' => $address['hidden'], 'folder' => $said[0], 'docroot' => $said[1], 'reference' => $said[2], 'reference_kind' => $kind);
 }
 
 /**
@@ -661,13 +665,25 @@ function hosting_api_platform_editable($platform) {
 }
 
 /**
+ * The marks an edit may come with: the platform's own, and the one it had
+ * before its first Verify, which ends the time in which the reference of its
+ * code is a person's to choose.
+ */
+function hosting_api_platform_revisions($platform) {
+  return array(hosting_api_platform_revision($platform), hosting_api_platform_revision($platform, TRUE));
+}
+
+/**
  * A mark of everything an edit can change: it differs when any of it does.
  *
- * A task moves the time of the last Verify and the state, so neither is in it.
+ * A task moves the time of the last Verify and the state, so neither is in it,
+ * nor is the reference of a managed one's code once a Git task may move that.
  */
-function hosting_api_platform_revision($platform) {
+function hosting_api_platform_revision($platform, $reference = NULL) {
+  // For as long as the platform form has the field.
+  $reference = $reference === NULL ? empty($platform->verified) : $reference;
   $state = array($platform->title, $platform->publish_path, $platform->web_server, $platform->makefile, $platform->make_working_copy, hosting_api_platform_way($platform));
-  foreach (array('repo_url', 'repo_docroot', 'git_ref', 'pull_method') as $name) {
+  foreach (array_merge(array('repo_url', 'repo_docroot'), $reference ? array('git_ref') : array(), array('pull_method')) as $name) {
     $state[] = isset($platform->git[$name]) ? $platform->git[$name] : '';
   }
   foreach (hosting_api_platform_fields() as $field) {

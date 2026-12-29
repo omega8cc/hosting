@@ -665,7 +665,8 @@ function hosting_api_site_revisions($site) {
  *
  * Made of the stored values and the same for everybody who reads the site. A
  * task moves the site's own time of change, so that is not in it, nor is the
- * branch of its code once a Git task may move that.
+ * branch of its code once a Git task may move that, nor CiviCRM's site key,
+ * which a Verify reads and nobody changes here.
  */
 function hosting_api_site_revision($site, $aliases = NULL, $branch = NULL) {
   $aliases = $aliases === NULL ? hosting_api_site_aliases($site) : $aliases;
@@ -680,9 +681,7 @@ function hosting_api_site_revision($site, $aliases = NULL, $branch = NULL) {
   }
   if (isset($site->civicrm_version)) {
     // Only here, so that the marks of all other sites stay what they were.
-    foreach (array('civicrm_cron_interval', 'civicrm_sitekey') as $name) {
-      $state[$name] = empty($site->$name) ? '' : (string) $site->$name;
-    }
+    $state['civicrm_cron_interval'] = empty($site->civicrm_cron_interval) ? '' : (string) $site->civicrm_cron_interval;
   }
   // With a key the caller does not have: a password is among them.
   return substr(hash_hmac('sha256', json_encode($state), drupal_get_private_key()), 0, 32);
