@@ -47,8 +47,7 @@ function hosting_api_site_fields() {
     'git.close_old_webhook' => array('git][pull_old_end', 'yes'),
     // NULL for what the panel has as the usual, 0 for never.
     'civicrm.every' => array('civicrm_cron_interval', 'number', '0', array(0 => '-1')),
-    // NULL for a new one.
-    'civicrm.key' => array('civicrm_sitekey', 'text', ''),
+    'civicrm.key' => array('civicrm_sitekey', 'text'),
   );
 }
 
@@ -257,7 +256,7 @@ function hosting_api_site_sent($body) {
     }
     else {
       $right = is_string($value) && ($name !== 'civicrm.key' || trim($value) !== '');
-      $say = $name === 'civicrm.key' ? 'This has to be a text, or null for a new key.' : 'This has to be a text.';
+      $say = $name === 'civicrm.key' ? 'The key is changed in the site, not here: CIVICRM_SITE_KEY in its civicrm.settings.php. The next Verify shows it here.' : 'This has to be a text.';
     }
     if (!$right) {
       $wrong[$name] = $say;
