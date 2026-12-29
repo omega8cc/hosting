@@ -627,6 +627,8 @@ function hosting_api_mark($values) {
 /**
  * Refuses a change of something that has changed since it was read.
  *
+ * @param string|array $revision
+ *   The one a change has to come with, or those it may come with.
  * @param callable $current
  *   Gives it as it is now.
  */
@@ -634,7 +636,7 @@ function hosting_api_check_revision($body, $revision, $current) {
   if (!isset($body['revision']) || !is_string($body['revision'])) {
     hosting_api_refuse('invalid', '', array('revision' => 'This field is needed: the revision of what you have read.'));
   }
-  if ($body['revision'] !== $revision) {
+  if (!in_array($body['revision'], (array) $revision, TRUE)) {
     hosting_api_refuse('changed', '', array(), $current());
   }
 }
@@ -809,6 +811,19 @@ function hosting_api_address($address) {
   // "git@host:project" names a user everybody has, and no password.
   $plain = strpos($address, '?') === FALSE && (strpos($address, '@') === FALSE || preg_match('#^(ssh://)?[\w.-]+@[^@]*$#D', $address));
   return array('value' => $address !== '' && $plain ? hosting_api_text($address) : NULL, 'hidden' => $address !== '' && !$plain);
+}
+
+/**
+ * What the reference of a site's or platform's code is a name of.
+ *
+ * @return string|null
+ *   "branch" or "tag"; "commit" where the code stands on neither, and the
+ *   reference is the last one it stood on. NULL until a task has read it, and
+ *   where the panel does not keep it yet.
+ */
+function hosting_api_git_kind($git) {
+  $kind = isset($git['git_ref_type']) ? $git['git_ref_type'] : '';
+  return in_array($kind, array('branch', 'tag', 'commit'), TRUE) ? $kind : NULL;
 }
 
 /**
