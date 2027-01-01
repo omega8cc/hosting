@@ -8,6 +8,9 @@
  * browser on to the program with the pass in a cookie. The program gives it to
  * the interface and gets a sign-in of its own. Whatever does not hold on this
  * way ends where it did without a pass: at the program's own sign-in.
+ *
+ * The web server leads the panel's front page to the same address, for a
+ * browser with a session that does not come from a page of the panel.
  */
 
 /**
@@ -20,12 +23,30 @@
 define('HOSTING_API_PASS_COOKIE', '__Host-aegir-pass');
 
 /**
+ * Where somebody goes who is signed in to the panel and may not use the
+ * program. Never the front page: the web server leads from there to here.
+ *
+ * BOA looks for this line in this file before it gives the web server that
+ * rule, which the panel's code before it has no answer to.
+ */
+define('HOSTING_API_PASS_STAYS', 'user');
+
+/**
  * Sends the browser on to the program, with a pass where there may be one.
  *
  * It ends the request, which hosting_api_init() has kept out of every cache.
+ *
+ * @param string $address
+ *   Where the program is, or '' for nowhere.
  */
 function hosting_api_pass_page($address) {
-  $pass = hosting_api_pass_make($address);
+  $pass = '';
+  if ($address === '' || (user_is_logged_in() && !user_access('use the panel interface'))) {
+    $address = url(HOSTING_API_PASS_STAYS, array('absolute' => TRUE));
+  }
+  else {
+    $pass = hosting_api_pass_make($address);
+  }
   if ($pass !== '') {
     // Written out: setcookie() takes SameSite from PHP 7.3 on, and Drupal's
     // function for headers would replace the cookies that are set already.
@@ -44,8 +65,7 @@ function hosting_api_pass_page($address) {
 function hosting_api_pass_make($address) {
   $account = $GLOBALS['user'];
   $own = $GLOBALS['base_root'] . '/';
-  if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !$account->uid || !user_access('use the panel interface')
-    || !isset($_GET['token']) || !is_string($_GET['token']) || !drupal_valid_token($_GET['token'], HOSTING_API_PASS_PATH)
+  if ($_SERVER['REQUEST_METHOD'] !== 'GET' || !$account->uid
     // The cookie goes to this host alone, and over HTTPS alone.
     || strpos($own, 'https://') !== 0 || strpos($address, $own) !== 0) {
     return '';
@@ -53,6 +73,7 @@ function hosting_api_pass_make($address) {
   module_load_include('inc', 'hosting_api', 'hosting_api.request');
   module_load_include('inc', 'hosting_api', 'hosting_api.write');
   $pass = bin2hex(drupal_random_bytes(32));
+  $session = hosting_api_pass_session_hash();
   try {
     hosting_api_check_open_for_person(TRUE);
     $lock = hosting_api_second_step_lock($account->uid);
@@ -63,13 +84,13 @@ function hosting_api_pass_make($address) {
         'pass_hash' => hosting_api_pass_hash('pass', $pass),
         'uid' => $account->uid,
         'fingerprint' => hosting_api_fingerprint($account),
-        'session_hash' => hosting_api_pass_hash('session', session_id()),
+        'session_hash' => $session,
         'created' => REQUEST_TIME,
       ))->execute();
       // Asked once the row is there: a new second step ends the sessions and
       // the passes of the account, and could have done so just before.
-      if (!hosting_api_pass_session_lives($account)) {
-        hosting_api_pass_end_session();
+      if (hosting_api_pass_session($account->uid, $session) === '') {
+        hosting_api_pass_end($session);
         return '';
       }
     }
@@ -154,7 +175,7 @@ function hosting_api_pass_sign_in($row) {
     hosting_api_pass_refuse();
   }
   $account = hosting_api_session_check_person($row->uid);
-  if (!hash_equals($row->fingerprint, hosting_api_fingerprint($account))) {
+  if (!hash_equals($row->fingerprint, hosting_api_fingerprint($account)) || hosting_api_pass_session($row->uid, $row->session_hash) === '') {
     hosting_api_pass_refuse();
   }
   list($token, $sign_in) = hosting_api_session_store($account, array('session_hash' => $row->session_hash));
@@ -169,29 +190,54 @@ function hosting_api_pass_refuse() {
 }
 
 /**
- * Ends the sign-ins this session of the panel has opened by a pass, and its
- * passes.
+ * Ends the sign-ins a session of the panel has opened by a pass, and its passes.
  *
  * The passes first: one that is being used holds its row until its sign-in is
  * there to be ended.
  */
-function hosting_api_pass_end_session() {
-  $hash = hosting_api_pass_hash('session', session_id());
+function hosting_api_pass_end($session) {
   foreach (array('hosting_api_pass', 'hosting_api_token') as $table) {
-    db_delete($table)->condition('session_hash', $hash)->execute();
+    db_delete($table)->condition('session_hash', $session)->execute();
   }
 }
 
 /**
- * Whether the session of this request is still one of the panel's.
+ * Ends the session of the panel that opened a sign-in by a pass, and with it
+ * what else it has opened.
+ *
+ * The session first: a pass that is being made asks for it once its row is
+ * there.
+ *
+ * @return bool
+ *   Whether there was a session to end.
  */
-function hosting_api_pass_session_lives($account) {
-  return (bool) db_select('sessions', 's')
-    ->fields('s', array('uid'))
-    ->condition('uid', $account->uid)
-    ->condition($GLOBALS['is_https'] ? 'ssid' : 'sid', drupal_session_id(session_id()))
-    ->execute()
-    ->fetchField();
+function hosting_api_pass_end_panel($sign_in) {
+  $number = hosting_api_pass_session($sign_in->uid, $sign_in->session_hash);
+  $ended = $number !== '' && db_delete('sessions')->condition('ssid', $number)->execute();
+  hosting_api_pass_end($sign_in->session_hash);
+  return $ended;
+}
+
+/**
+ * The session of this request, as the tables of this module keep it.
+ */
+function hosting_api_pass_session_hash() {
+  return hosting_api_pass_hash('session', drupal_session_id(session_id()));
+}
+
+/**
+ * The number of a session of the panel, as Drupal's table has it, or '' for one
+ * that has ended.
+ *
+ * That of a session over HTTPS: nobody gets a pass over HTTP.
+ */
+function hosting_api_pass_session($uid, $session) {
+  foreach (db_query('SELECT ssid FROM {sessions} WHERE uid = :uid', array(':uid' => $uid))->fetchCol() as $number) {
+    if (hash_equals($session, hosting_api_pass_hash('session', $number))) {
+      return $number;
+    }
+  }
+  return '';
 }
 
 /**
