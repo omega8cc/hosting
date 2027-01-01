@@ -141,10 +141,9 @@ function hosting_api_init() {
     return;
   }
   hosting_api_no_cache();
-  $address = hosting_api_interface_address();
-  if ($path === HOSTING_API_PASS_PATH && $address !== '') {
+  if ($path === HOSTING_API_PASS_PATH) {
     module_load_include('inc', 'hosting_api', 'hosting_api.pass');
-    hosting_api_pass_page($address);
+    hosting_api_pass_page(hosting_api_interface_address());
   }
 }
 
@@ -176,8 +175,7 @@ function hosting_api_interface_address() {
  * Implements hook_preprocess_page().
  *
  * A link in the header to the program, for who may use it. It goes by an
- * address of the panel that signs the person in there, with a mark of this
- * session: no page of another site can press it for them.
+ * address of the panel that signs the person in there.
  */
 function hosting_api_preprocess_page(&$variables) {
   if (hosting_api_interface_address() === '' || user_is_anonymous() || !user_access('use the panel interface')) {
@@ -187,7 +185,6 @@ function hosting_api_preprocess_page(&$variables) {
   $variables['main_menu']['hosting-api-interface'] = array(
     'title' => t('New panel'),
     'href' => HOSTING_API_PASS_PATH,
-    'query' => array('token' => drupal_get_token(HOSTING_API_PASS_PATH)),
   );
 }
 
@@ -295,7 +292,7 @@ function hosting_api_user_logout($account) {
   }
   module_load_include('inc', 'hosting_api', 'hosting_api.pass');
   try {
-    hosting_api_pass_end_session();
+    hosting_api_pass_end(hosting_api_pass_session_hash());
   }
   catch (PDOException $e) {
     // Tables that are not brought up to this code yet, or a database that takes
