@@ -387,6 +387,17 @@ function hosting_api_update_7003() {
 }
 
 /**
+ * End the sign-ins the legacy panel's link has opened so far, once.
+ *
+ * They were noted with the session's number in another form, and no sign-out
+ * would find them. Those people come in again by the same link.
+ */
+function hosting_api_update_7004() {
+  db_delete('hosting_api_pass')->execute();
+  db_delete('hosting_api_token')->condition('session_hash', '', '<>')->execute();
+}
+
+/**
  * Implements hook_enable().
  *
  * Drupal keeps the "page not found" it gave for an address of this module
