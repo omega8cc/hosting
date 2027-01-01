@@ -25,6 +25,19 @@ define('HOSTING_API_VERSION', '1.1');
 define('HOSTING_API_TOTAL', 86400);
 
 /**
+ * Where the link in the panel's header leads, see hosting_api.pass.inc.
+ *
+ * Not below "hosting": the web server closes that to a browser without a
+ * session, and whoever has just signed out would end on its error page.
+ */
+define('HOSTING_API_PASS_PATH', 'new-panel');
+
+/**
+ * How long a pass from the panel into the program is good, in seconds.
+ */
+define('HOSTING_API_PASS_TIME', 30);
+
+/**
  * Implements hook_permission().
  *
  * It starts with no role, see hosting_api_modules_installed().
@@ -46,6 +59,9 @@ function hosting_api_permission() {
  * hook_menu_site_status_alter() goes right after Hosting's, which closes the
  * panel, and before User's, which signs a person's browser out of a closed
  * panel and sends it elsewhere.
+ * hook_init() of two-factor sign-in goes last, because it sends a browser
+ * elsewhere too. It alone moves: a page's style sheets come in the order of
+ * the others.
  */
 function hosting_api_module_implements_alter(&$implementations, $hook) {
   if (!isset($implementations['hosting_api'])) {
@@ -59,6 +75,10 @@ function hosting_api_module_implements_alter(&$implementations, $hook) {
   elseif ($hook == 'menu_site_status_alter') {
     $first = array_intersect_key($implementations, array('hosting' => 1));
     $implementations = $first + $own + $implementations;
+  }
+  elseif ($hook == 'init') {
+    $last = array_intersect_key($implementations, array('tfa_basic' => 1));
+    $implementations = array_diff_key($implementations, $last) + $last;
   }
 }
 
@@ -109,11 +129,22 @@ function hosting_api_owns_path($path) {
  *
  * No answer below aegir-api is ever kept for another caller, whoever makes
  * it: this module, Drupal for an unknown address, or the offline page.
+ *
+ * The way into the program is answered here and is no menu item: two-factor
+ * sign-in leads who has to set it up away from every page of the panel, in its
+ * own hook_init() after this one, and a closed panel would sign them out.
  */
 function hosting_api_init() {
   hosting_api_box_key();
-  if (isset($_GET['q']) && hosting_api_owns_path($_GET['q'])) {
-    hosting_api_no_cache();
+  $path = isset($_GET['q']) ? $_GET['q'] : '';
+  if ($path !== HOSTING_API_PASS_PATH && !hosting_api_owns_path($path)) {
+    return;
+  }
+  hosting_api_no_cache();
+  $address = hosting_api_interface_address();
+  if ($path === HOSTING_API_PASS_PATH && $address !== '') {
+    module_load_include('inc', 'hosting_api', 'hosting_api.pass');
+    hosting_api_pass_page($address);
   }
 }
 
@@ -127,23 +158,36 @@ function hosting_api_no_cache() {
 }
 
 /**
+ * Where the program is that shows the panel in its own way, or '' for nowhere.
+ *
+ * The server's administrator says it. That word comes along when the panel
+ * moves to another server, the server's key does not: without one there is
+ * nobody at that address yet.
+ */
+function hosting_api_interface_address() {
+  $address = variable_get('hosting_api_interface', '');
+  if (hosting_api_box_key() === '' || !is_string($address) || !preg_match('#^(?:https:/)?/[^/\s]#', $address)) {
+    return '';
+  }
+  return $address[0] === '/' ? $GLOBALS['base_root'] . $address : $address;
+}
+
+/**
  * Implements hook_preprocess_page().
  *
- * A link in the header to the program that shows the panel in its own way, for
- * who may use it. The server's administrator says where it is. That word comes
- * along when the panel moves to another server, the server's key does not:
- * without one there is nobody at that address yet.
+ * A link in the header to the program, for who may use it. It goes by an
+ * address of the panel that signs the person in there, with a mark of this
+ * session: no page of another site can press it for them.
  */
 function hosting_api_preprocess_page(&$variables) {
-  $address = variable_get('hosting_api_interface', '');
-  if (hosting_api_box_key() === '' || !is_string($address) || !preg_match('#^(?:https:/)?/[^/\s]#', $address) || user_is_anonymous() || !user_access('use the panel interface')) {
+  if (hosting_api_interface_address() === '' || user_is_anonymous() || !user_access('use the panel interface')) {
     return;
   }
   $variables['main_menu'] = empty($variables['main_menu']) ? array() : $variables['main_menu'];
   $variables['main_menu']['hosting-api-interface'] = array(
     'title' => t('New panel'),
-    'href' => $address[0] === '/' ? $GLOBALS['base_root'] . $address : $address,
-    'external' => TRUE,
+    'href' => HOSTING_API_PASS_PATH,
+    'query' => array('token' => drupal_get_token(HOSTING_API_PASS_PATH)),
   );
 }
 
@@ -191,13 +235,33 @@ function hosting_api_page() {
 }
 
 /**
+ * Ends every sign-in of an account, or without a number of everybody, and every
+ * pass to one.
+ *
+ * @return int
+ *   How many sign-ins there were.
+ */
+function hosting_api_end_sign_ins($uid = NULL) {
+  $ended = 0;
+  // The panel runs new code before its tables are brought up to it.
+  foreach (array_filter(array('hosting_api_pass', 'hosting_api_token'), 'db_table_exists') as $table) {
+    $query = db_delete($table);
+    if ($uid !== NULL) {
+      $query->condition('uid', $uid);
+    }
+    $ended = (int) $query->execute();
+  }
+  return $ended;
+}
+
+/**
  * Implements hook_tfa_basic_set_up().
  *
  * An account that has just set up its second step signs in again, as in the
  * panel: what the password alone had opened ends.
  */
 function hosting_api_tfa_basic_set_up($account) {
-  db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+  hosting_api_end_sign_ins($account->uid);
 }
 
 /**
@@ -208,7 +272,7 @@ function hosting_api_tfa_basic_set_up($account) {
  */
 function hosting_api_user_update(&$edit, $account, $category) {
   if (empty($account->status)) {
-    db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+    hosting_api_end_sign_ins($account->uid);
   }
 }
 
@@ -216,7 +280,27 @@ function hosting_api_user_update(&$edit, $account, $category) {
  * Implements hook_user_delete().
  */
 function hosting_api_user_delete($account) {
-  db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+  hosting_api_end_sign_ins($account->uid);
+}
+
+/**
+ * Implements hook_user_logout().
+ *
+ * What this session of the panel has opened in the program ends with it. A
+ * sign-in made there with a password goes on.
+ */
+function hosting_api_user_logout($account) {
+  if (hosting_api_box_key() === '') {
+    return;
+  }
+  module_load_include('inc', 'hosting_api', 'hosting_api.pass');
+  try {
+    hosting_api_pass_end_session();
+  }
+  catch (PDOException $e) {
+    // Tables that are not brought up to this code yet, or a database that takes
+    // no writes: nobody's signing out fails for this.
+  }
 }
 
 /**
@@ -360,6 +444,11 @@ function hosting_api_cron() {
   db_delete('hosting_api_token')
     ->condition('created', REQUEST_TIME - HOSTING_API_TOTAL, '<=')
     ->execute();
+  if (db_table_exists('hosting_api_pass')) {
+    db_delete('hosting_api_pass')
+      ->condition('created', REQUEST_TIME - HOSTING_API_PASS_TIME, '<=')
+      ->execute();
+  }
   db_update('hosting_api_request')
     ->fields(array('answer' => NULL))
     ->condition('created', REQUEST_TIME - 86400, '<')

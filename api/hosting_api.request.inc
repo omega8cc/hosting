@@ -104,6 +104,7 @@ function hosting_api_parts() {
     'packages',
     'whole_platform',
     'static_copies',
+    'pass',
   );
 }
 
@@ -146,6 +147,7 @@ function hosting_api_routes() {
   return array(
     'GET status' => array('file' => 'read', 'callback' => 'hosting_api_read_status', 'open' => TRUE, 'always' => TRUE),
     'POST session' => array('file' => 'session', 'callback' => 'hosting_api_session_start', 'body' => array('name', 'password', 'address', 'code'), 'open' => TRUE),
+    'POST session/pass' => array('file' => 'pass', 'callback' => 'hosting_api_pass_take', 'body' => array('pass', 'address'), 'open' => TRUE),
     'POST session/end' => array('file' => 'session', 'callback' => 'hosting_api_session_end', 'in maintenance' => TRUE, 'second step' => TRUE),
     'GET session' => array('file' => 'session', 'callback' => 'hosting_api_session_read'),
     'GET overview' => array('file' => 'list', 'callback' => 'hosting_api_overview'),
