@@ -33,35 +33,9 @@ function hosting_api_session_start($request) {
     hosting_api_refuse('invalid', '', $fields);
   }
 
-  // A sign-in writes its row and counts failed attempts: without either there
-  // is none.
-  if (hosting_panel_write_refusal() === 'standby') {
-    hosting_api_refuse('standby');
-  }
-  hosting_api_believe_address($body['address']);
-  if (drupal_is_denied(ip_address())) {
-    // An address this panel blocks never sees its login form either.
-    hosting_api_refuse('sign_in_failed');
-  }
-
+  hosting_api_session_check_visitor($body['address']);
   $uid = hosting_api_check_password($body['name'], $body['password']);
-  $account = hosting_api_act_as($uid);
-  if (!$account) {
-    // Blocked: the right password does not say so to a stranger.
-    hosting_api_refuse('sign_in_failed');
-  }
-  if (!user_access('use the panel interface')) {
-    hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
-  }
-  hosting_api_check_open_for_person(TRUE);
-  $token = bin2hex(drupal_random_bytes(32));
-  $row = (object) array(
-    'token_hash' => hash_hmac('sha256', $token, hosting_api_box_key()),
-    'uid' => $account->uid,
-    'fingerprint' => hosting_api_fingerprint($account),
-    'created' => REQUEST_TIME,
-    'used' => REQUEST_TIME,
-  );
+  $account = hosting_api_session_check_person($uid);
   // Not while a second step is being stored: that ends the sign-ins there are,
   // and one that had asked for no code would come behind it.
   module_load_include('inc', 'hosting_api', 'hosting_api.write');
@@ -70,7 +44,7 @@ function hosting_api_session_start($request) {
   try {
     // Last, because a right code is used up by it.
     hosting_api_check_second_factor($account, isset($body['code']) ? $body['code'] : '');
-    drupal_write_record('hosting_api_token', $row);
+    list($token, $row) = hosting_api_session_store($account);
   }
   finally {
     lock_release($lock);
@@ -85,6 +59,64 @@ function hosting_api_session_start($request) {
   watchdog('user', 'Session opened for %name through the panel interface.', array('%name' => $account->name));
 
   return array('token' => $token) + hosting_api_session_facts($account, $row);
+}
+
+/**
+ * Refuses a sign-in for where it comes from, before anything about a person.
+ */
+function hosting_api_session_check_visitor($address) {
+  // A sign-in writes its row and counts failed attempts: without either there
+  // is none.
+  if (hosting_panel_write_refusal() === 'standby') {
+    hosting_api_refuse('standby');
+  }
+  hosting_api_believe_address($address);
+  if (drupal_is_denied(ip_address())) {
+    // An address this panel blocks never sees its login form either.
+    hosting_api_refuse('sign_in_failed');
+  }
+}
+
+/**
+ * Refuses a sign-in of who may not have one now, whatever they have shown.
+ *
+ * @return object
+ *   The account, as whom the call goes on.
+ */
+function hosting_api_session_check_person($uid) {
+  $account = hosting_api_act_as($uid);
+  if (!$account) {
+    // Blocked: the right password does not say so to a stranger.
+    hosting_api_refuse('sign_in_failed');
+  }
+  if (!user_access('use the panel interface')) {
+    hosting_api_refuse('not_allowed', 'This account may not use the panel interface.');
+  }
+  hosting_api_check_open_for_person(TRUE);
+  return $account;
+}
+
+/**
+ * Stores a new sign-in.
+ *
+ * @param array $more
+ *   What its row holds beside. Named only where there is something to hold: the
+ *   panel runs new code before its tables are brought up to it.
+ *
+ * @return array
+ *   The token, which is kept nowhere, and the row.
+ */
+function hosting_api_session_store($account, $more = array()) {
+  $token = bin2hex(drupal_random_bytes(32));
+  $row = array(
+    'token_hash' => hash_hmac('sha256', $token, hosting_api_box_key()),
+    'uid' => $account->uid,
+    'fingerprint' => hosting_api_fingerprint($account),
+    'created' => REQUEST_TIME,
+    'used' => REQUEST_TIME,
+  ) + $more;
+  db_insert('hosting_api_token')->fields($row)->execute();
+  return array($token, (object) $row);
 }
 
 /**

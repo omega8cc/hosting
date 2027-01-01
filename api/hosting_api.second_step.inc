@@ -237,7 +237,7 @@ function hosting_api_second_step_finish($request) {
   if ($app) {
     hosting_api_person_end_sessions($account->uid);
     // The panel's own word for a new app has ended every sign-in, this one too.
-    db_delete('hosting_api_token')->condition('uid', $account->uid)->execute();
+    hosting_api_end_sign_ins($account->uid);
     $token = bin2hex(drupal_random_bytes(32));
     db_insert('hosting_api_token')->fields(array(
       'token_hash' => hash_hmac('sha256', $token, hosting_api_box_key()),

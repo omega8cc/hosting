@@ -67,5 +67,5 @@ function drush_hosting_api_end_all() {
     drush_print('module: off');
     return;
   }
-  drush_print('sign-ins ended: ' . (int) db_delete('hosting_api_token')->execute());
+  drush_print('sign-ins ended: ' . hosting_api_end_sign_ins());
 }
