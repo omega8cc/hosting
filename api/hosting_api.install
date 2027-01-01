@@ -49,6 +49,13 @@ function hosting_api_schema() {
         'not null' => TRUE,
         'default' => 0,
       ),
+      'session_hash' => array(
+        'description' => 'The session of the panel that opened this sign-in by a pass, hashed with the key of this server, or nothing for one with a password: signing out there ends it.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+        'default' => '',
+      ),
     ),
     'primary key' => array('tid'),
     'unique keys' => array(
@@ -56,6 +63,56 @@ function hosting_api_schema() {
     ),
     'indexes' => array(
       'uid' => array('uid'),
+      'session_hash' => array('session_hash'),
+    ),
+  );
+  $schema['hosting_api_pass'] = array(
+    'description' => 'Who is on the way from the panel into the program: one row for each pass, until it is used or its time is over.',
+    'fields' => array(
+      'pid' => array(
+        'description' => 'The number of the pass.',
+        'type' => 'serial',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'pass_hash' => array(
+        'description' => 'The pass, hashed with the key of this server: it cannot be read from the row.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+      ),
+      'uid' => array(
+        'description' => 'The panel account.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+      ),
+      'fingerprint' => array(
+        'description' => 'The account\'s stored password hash, as in hosting_api_token: another password ends the pass.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+      ),
+      'session_hash' => array(
+        'description' => 'The session of the panel that asked for it, as in hosting_api_token.',
+        'type' => 'char',
+        'length' => 64,
+        'not null' => TRUE,
+      ),
+      'created' => array(
+        'description' => 'When it was made.',
+        'type' => 'int',
+        'not null' => TRUE,
+        'default' => 0,
+      ),
+    ),
+    'primary key' => array('pid'),
+    'unique keys' => array(
+      'pass_hash' => array('pass_hash'),
+    ),
+    'indexes' => array(
+      'uid' => array('uid'),
+      'session_hash' => array('session_hash'),
     ),
   );
   $schema['hosting_api_request'] = array(
@@ -301,6 +358,35 @@ function hosting_api_update_7002() {
 }
 
 /**
+ * Let the link to the new panel sign a person in there.
+ */
+function hosting_api_update_7003() {
+  $hash = array('type' => 'char', 'length' => 64, 'not null' => TRUE);
+  // First the column: there are no passes as long as their table is missing.
+  if (!db_field_exists('hosting_api_token', 'session_hash')) {
+    db_add_field('hosting_api_token', 'session_hash', $hash + array('default' => ''), array(
+      'indexes' => array('session_hash' => array('session_hash')),
+    ));
+  }
+  if (!db_table_exists('hosting_api_pass')) {
+    db_create_table('hosting_api_pass', array(
+      'description' => 'Who is on the way from the panel into the program: one row for each pass, until it is used or its time is over.',
+      'fields' => array(
+        'pid' => array('type' => 'serial', 'unsigned' => TRUE, 'not null' => TRUE),
+        'pass_hash' => $hash,
+        'uid' => array('type' => 'int', 'unsigned' => TRUE, 'not null' => TRUE),
+        'fingerprint' => $hash,
+        'session_hash' => $hash,
+        'created' => array('type' => 'int', 'not null' => TRUE, 'default' => 0),
+      ),
+      'primary key' => array('pid'),
+      'unique keys' => array('pass_hash' => array('pass_hash')),
+      'indexes' => array('uid' => array('uid'), 'session_hash' => array('session_hash')),
+    ));
+  }
+}
+
+/**
  * Implements hook_enable().
  *
  * Drupal keeps the "page not found" it gave for an address of this module
@@ -317,7 +403,7 @@ function hosting_api_enable() {
  * go to a newer release is judged afresh then: nothing is noted meanwhile.
  */
 function hosting_api_disable() {
-  foreach (array_filter(array('hosting_api_token', 'hosting_api_newer', 'hosting_api_newer_event'), 'db_table_exists') as $table) {
+  foreach (array_filter(array('hosting_api_token', 'hosting_api_pass', 'hosting_api_newer', 'hosting_api_newer_event'), 'db_table_exists') as $table) {
     db_delete($table)->execute();
   }
 }
