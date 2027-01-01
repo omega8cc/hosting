@@ -128,15 +128,26 @@ function hosting_api_session_read($request) {
 
 /**
  * POST session/end: signs out. The token opens nothing afterwards.
+ *
+ * A sign-in the panel opened by a pass takes that session of the panel along:
+ * it would open the next one as soon as somebody comes by the front page.
  */
 function hosting_api_session_end($request) {
   if (hosting_panel_write_refusal() === 'standby') {
     // The row would stay, and with it the sign-in.
     hosting_api_refuse('standby');
   }
-  db_delete('hosting_api_token')->condition('tid', $request['sign_in']->tid)->execute();
+  $sign_in = $request['sign_in'];
+  db_delete('hosting_api_token')->condition('tid', $sign_in->tid)->execute();
+  $panel = FALSE;
+  // No such column where new code runs before its tables are brought up to it.
+  if (!empty($sign_in->session_hash)) {
+    module_load_include('inc', 'hosting_api', 'hosting_api.pass');
+    $panel = hosting_api_pass_end_panel($sign_in);
+  }
   watchdog('user', 'Session closed for %name through the panel interface.', array('%name' => $GLOBALS['user']->name));
-  return array('signed_out' => TRUE);
+  // Whether the session of the panel ended as well.
+  return array('signed_out' => TRUE, 'panel' => $panel);
 }
 
 /**
