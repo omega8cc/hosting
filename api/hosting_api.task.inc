@@ -903,7 +903,9 @@ function hosting_api_task_opening($form, $known) {
  *
  * As the dialog opens, and without the first one, which is the description of
  * the task. A paragraph or an item of a list is a text of its own; steps that
- * name each other by number keep it.
+ * name each other by number keep it. A choice the page shows and does not open,
+ * as a platform that is not ready for an Upgrade, is a text too: what it is and
+ * why, since the fields have the open choices alone.
  */
 function hosting_api_task_notes($form, $controls) {
   $notes = array();
@@ -911,6 +913,10 @@ function hosting_api_task_notes($form, $controls) {
     $child = $form[$key];
     if ((isset($child['#access']) && !$child['#access']) || in_array($key, array('help', 'actions'), TRUE) || hosting_api_task_is_hidden($child, $controls)) {
       continue;
+    }
+    if (isset($child['#type'], $child['#title']) && $child['#type'] === 'radio' && !empty($child['#disabled'])) {
+      $why = isset($child['#description']) ? hosting_api_task_words($child['#description']) : '';
+      $notes[] = hosting_api_task_words($child['#title']) . ($why === '' ? '' : '. ' . $why);
     }
     if (isset($child['#markup'])) {
       $title = isset($child['#title']) ? hosting_api_task_words($child['#title']) . ': ' : '';
