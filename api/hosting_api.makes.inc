@@ -112,7 +112,7 @@ function hosting_api_makes_arguments($tasks) {
  *   is nothing to tell.
  */
 function hosting_api_makes_plan($task, $args) {
-  $args += array_fill_keys(array('new_uri', 'upgrade_run', 'name', 'build_name', 'successor', 'successor_run', 'successor_name', 'successor_end', 'return_run', 'return_end', 'return_copy_nid', 'return_domain'), '');
+  $args += array_fill_keys(array('new_uri', 'upgrade_run', 'name', 'target_platform', 'build_name', 'successor', 'successor_run', 'successor_name', 'successor_end', 'return_run', 'return_end', 'return_copy_nid', 'return_domain'), '');
   $way = hosting_api_makes_way($task->task_type);
   if ($way === 'copy' || $way === 'static_copy') {
     // The copy an Upgrade keeps as the way back is no new site to go to.
@@ -125,6 +125,11 @@ function hosting_api_makes_plan($task, $args) {
     return $plan + ($way === 'copy' ? array('by' => 'title', 'value' => $name) : array('by' => 'source', 'value' => $task->rid));
   }
   if ($way === 'platform') {
+    // An Upgrade makes a platform only where that was chosen. Its form stores
+    // the name of a new one with every choice, a ready platform's too.
+    if ($task->task_type === 'drupal_upgrade' && $args['target_platform'] !== 'build') {
+      return NULL;
+    }
     $plan = array('as' => 'new', 'kind' => 'platform');
     // A repeated task carries the arguments of the one before: they count only
     // where this very task has written them.
@@ -134,7 +139,6 @@ function hosting_api_makes_plan($task, $args) {
       $failed = $task->task_status == HOSTING_TASK_ERROR && !in_array($args['successor_end'], array('enabled', 'kept_locked'), TRUE);
       return $plan + array('name' => $args['successor_name'], 'by' => 'nid', 'value' => $args['successor'], 'failed' => $failed);
     }
-    // An Upgrade to a platform that is there has no such name.
     $name = trim(preg_replace('/\s+/', ' ', $args[$task->task_type === 'drupal_upgrade' ? 'build_name' : 'name']));
     return $name === '' ? NULL : $plan + array('name' => $name);
   }
