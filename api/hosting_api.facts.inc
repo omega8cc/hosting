@@ -70,9 +70,12 @@ function hosting_api_site_cron($site) {
   $why = NULL;
   $refused = $every ? _hosting_cron_web_refused_sites() : array();
   if (isset($refused[$site->nid])) {
-    $why = _hosting_cron_gate_refuses_name($refused[$site->nid])
-      ? hosting_api_text($refused[$site->nid]) . ' is a dev or temporary name, which gets no web cron.'
-      : 'Web cron is off on this server.';
+    $words = array(
+      'name' => hosting_api_text($refused[$site->nid]) . ' is a dev or temporary name, which gets no web cron.',
+      'copy' => 'This account is a copy, held until it takes over from its original.',
+    );
+    $held = _hosting_cron_refused_why($refused[$site->nid]);
+    $why = isset($words[$held]) ? $words[$held] : 'Cron is off on this server.';
   }
   return array(
     // In seconds, 0 for never.

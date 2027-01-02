@@ -67,7 +67,7 @@ function _hosting_cron_foreign_cms_platforms() {
  * BOA's global-main.inc answers every web cron route with an empty 404 on a
  * dev or temporary name, the names global-mode.inc lists. A subdirectory
  * site's cron arrives under its parent's name as /<subdir>/cron..., which
- * the gate does not match.
+ * the gate refuses only with the server's switch, never for the name.
  */
 function _hosting_cron_gate_refuses_name($name) {
   if (strpos($name, '/') !== FALSE) {
@@ -77,18 +77,34 @@ function _hosting_cron_gate_refuses_name($name) {
 }
 
 /**
- * Sites whose scheduled web cron BOA's cron gate refuses.
+ * Why the queue passes over a site whose web cron goes to this name.
  *
- * The gate refuses a dev or temporary name, and every site while
- * /data/conf/sites-cron-off.ctrl exists, so the queue would only send
- * requests that cannot run. They are skipped, not switched off: the stored
- * interval applies again as soon as the name or the method changes, so a
- * temporary site renamed to its live name keeps its cron. The request lands
- * on the target the vhost serves (curl follows the redirect), as
- * hosting_alias_effective_redirection() names it: the stored target when it
- * is one of the site's aliases, compared as the panel stores them, else the
- * site's own name. The Drush method runs no web request, and the hostmaster
- * profile always runs through Drush.
+ * @return string
+ *   'name' for a dev or temporary name, which BOA's gate refuses whatever
+ *   else holds (the Drush method runs no web request, so never then); else
+ *   what hosting_scheduled_jobs_held() says: 'server', 'copy' or ''.
+ */
+function _hosting_cron_refused_why($name) {
+  if (!variable_get('hosting_cron_use_backend', TRUE) && _hosting_cron_gate_refuses_name($name)) {
+    return 'name';
+  }
+  return hosting_scheduled_jobs_held();
+}
+
+/**
+ * Sites whose scheduled cron does not run now.
+ *
+ * While the server is switched to quiet or the account is held as a copy
+ * (hosting_scheduled_jobs_held()) that is every site, by either method and in
+ * a subdirectory too. BOA's cron gate refuses web cron on a dev or temporary
+ * name besides, so the queue would only send requests that cannot run. All of
+ * them are skipped, not switched off: the stored interval applies again as
+ * soon as the reason is gone, so a temporary site renamed to its live name
+ * keeps its cron. The request lands on the target the vhost serves (curl
+ * follows the redirect), as hosting_alias_effective_redirection() names it:
+ * the stored target when it is one of the site's aliases, compared as the
+ * panel stores them, else the site's own name. The hostmaster profile always
+ * runs, through Drush.
  *
  * @return array
  *   The name the gate sees, keyed by site nid.
@@ -99,10 +115,10 @@ function _hosting_cron_web_refused_sites() {
     return $sites;
   }
   $sites = array();
-  if (variable_get('hosting_cron_use_backend', TRUE)) {
+  $all_off = (hosting_scheduled_jobs_held() !== '');
+  if (!$all_off && variable_get('hosting_cron_use_backend', TRUE)) {
     return $sites;
   }
-  $all_off = file_exists('/data/conf/sites-cron-off.ctrl');
   $use_aliases = db_table_exists('hosting_site_alias') && function_exists('hosting_alias_effective_redirection');
   $redirection = "'' AS redirection";
   $aliases = array();
@@ -130,7 +146,7 @@ function _hosting_cron_web_refused_sites() {
     if ($use_aliases && !empty($row->redirection)) {
       $name = hosting_alias_effective_redirection($row->title, $row->redirection, isset($aliases[$row->vid]) ? $aliases[$row->vid] : array());
     }
-    if ($all_off ? strpos($name, '/') === FALSE : _hosting_cron_gate_refuses_name($name)) {
+    if ($all_off || _hosting_cron_gate_refuses_name($name)) {
       $sites[$row->nid] = $name;
     }
   }
@@ -458,6 +474,12 @@ function hosting_cron_queue($count = ADV_CRON_MAX_PLL) {
     if (_hosting_cron_platform_is_foreign_cms($site->platform)) {
       continue;
     }
+    $profile = node_load($site->profile);
+    // Asked again: the switch or the hold may have come while the sites before
+    // this one ran.
+    if ($profile->short_name != 'hostmaster' && hosting_scheduled_jobs_held() !== '') {
+      continue;
+    }
     // Claimed at call time, never stamped after it: see _hosting_cron_claim().
     if (!_hosting_cron_claim($site)) {
       continue;
@@ -466,7 +488,6 @@ function hosting_cron_queue($count = ADV_CRON_MAX_PLL) {
     $this_name = ltrim($site_name, '@');
     $this_host = '-H "Host: ' . $this_name . '"';
     $this_cuid = '.cron.' . md5($this_name . '.' . $site->nid) . '.pid';
-    $profile = node_load($site->profile);
     $platform = node_load($site->platform);
     if ($profile->short_name == 'hostmaster') {
       provision_backend_invoke($site_name, "cron");
@@ -642,9 +663,16 @@ function hosting_cron_node_view($node, $view_mode, $langcode) {
       $cron_text = $this_cron_interval == ADV_CRON_TURNED_OFF ? t('Disabled') : t('Every !interval', array('!interval' => format_interval($this_cron_interval)));
       $refused = _hosting_cron_web_refused_sites();
       if ($this_cron_interval != ADV_CRON_TURNED_OFF && isset($refused[$node->nid])) {
-        $cron_text = _hosting_cron_gate_refuses_name($refused[$node->nid])
-          ? t('Not run: @name is a dev or temporary name, which gets no web cron', array('@name' => $refused[$node->nid]))
-          : t('Not run: web cron is off on this server');
+        $why = _hosting_cron_refused_why($refused[$node->nid]);
+        if ($why == 'name') {
+          $cron_text = t('Not run: @name is a dev or temporary name, which gets no web cron', array('@name' => $refused[$node->nid]));
+        }
+        elseif ($why == 'copy') {
+          $cron_text = t('Not run: this account is a copy, held until it takes over from its original');
+        }
+        else {
+          $cron_text = t('Not run: cron is off on this server');
+        }
       }
       $cron_text .= '<br />' . t('(Last run: !interval)', array('!interval' => hosting_format_interval(isset($node->last_cron) ? $node->last_cron : 0)));
       $node->content['info']['last_cron'] = array(
@@ -816,7 +844,7 @@ function hosting_cron_get_sites($count) {
     if (_hosting_cron_platform_is_foreign_cms($site->platform)) {
       continue;
     }
-    // The same for a site whose web cron BOA's gate refuses.
+    // The same for a site whose cron does not run now.
     if (isset($refused[$site->nid])) {
       continue;
     }

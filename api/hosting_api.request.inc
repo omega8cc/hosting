@@ -105,6 +105,8 @@ function hosting_api_parts() {
     'whole_platform',
     'static_copies',
     'pass',
+    'makes',
+    'platforms_with_sites',
   );
 }
 
@@ -190,7 +192,7 @@ function hosting_api_routes() {
     'GET platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_read'),
     'POST platforms/%/clients' => array('file' => 'client', 'callback' => 'hosting_api_client_platform_edit', 'body' => array('revision', 'add', 'remove'), 'write' => 'platform'),
     // Platforms. One field for each control of the panel's form.
-    'GET platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_list', 'query' => array('name', 'kind', 'state', 'order', 'after', 'rows')),
+    'GET platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_list', 'query' => array('name', 'kind', 'state', 'sites', 'order', 'after', 'rows')),
     'POST platforms' => array('file' => 'platform', 'callback' => 'hosting_api_platform_create', 'body' => $platform, 'write' => 'account', 'lock' => array('platforms', 'hosting_api_platform_check_may_create')),
     'POST platforms/tasks' => array('file' => 'platform', 'callback' => 'hosting_api_platform_bulk', 'body' => array('type', 'platforms', 'all', 'expect', 'confirm', 'next'), 'write' => 'account'),
     'GET platforms/%' => array('file' => 'platform', 'callback' => 'hosting_api_platform_read', 'query' => array('with')),
