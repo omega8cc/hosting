@@ -67,7 +67,7 @@ function _hosting_cron_foreign_cms_platforms() {
  * BOA's global-main.inc answers every web cron route with an empty 404 on a
  * dev or temporary name, the names global-mode.inc lists. A subdirectory
  * site's cron arrives under its parent's name as /<subdir>/cron..., which
- * the gate does not match.
+ * the gate refuses only with the server's switch, never for the name.
  */
 function _hosting_cron_gate_refuses_name($name) {
   if (strpos($name, '/') !== FALSE) {

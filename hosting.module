@@ -1231,6 +1231,7 @@ function hosting_account_is_held_copy() {
     $homes[] = $match[1];
   }
   foreach (array_unique($homes) as $home) {
+    // The import looks for this very text before it trusts a panel's code.
     $file = $home . '/log/xcopy_jobs_held.txt';
     if (file_exists($file) || is_link($file)) {
       return TRUE;
