@@ -494,6 +494,12 @@ function hosting_api_platform_filtered($sent) {
   if ($some !== NULL) {
     $query->condition('n.nid', $some ? $some : array(-1), 'IN');
   }
+  if (hosting_api_word($sent, 'sites', array('some')) !== NULL) {
+    // Those of which the row's own number of sites is more than none.
+    $held = db_select('hosting_site', 'hs')->fields('hs', array('platform'))->condition('hs.status', HOSTING_SITE_DELETED, '<>');
+    $held->join('node', 'hn', 'hn.vid = hs.vid');
+    $query->condition('n.nid', $held, 'IN');
+  }
   return $query;
 }
 

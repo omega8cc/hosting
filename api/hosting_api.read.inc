@@ -323,7 +323,7 @@ function hosting_api_site_tasks($site) {
     // Those of a platform that is open to all belong to the host alone, and its
     // page tells everybody how they ended.
     if ($rows || $site->type !== 'platform') {
-      return array_map('hosting_api_task_facts', $rows);
+      return hosting_api_task_rows_facts($rows);
     }
   }
   $tasks = array();
@@ -377,7 +377,7 @@ function hosting_api_task_columns($query) {
   if (_hosting_task_has_queued_by()) {
     $columns[] = 'queued_by';
   }
-  return $query->fields('n', array('nid', 'created'))->fields('t', $columns);
+  return $query->fields('n', array('nid', 'created', 'changed'))->fields('t', $columns);
 }
 
 /**
@@ -389,7 +389,13 @@ function hosting_api_task_rows_facts($rows) {
     $named[] = $row->rid;
   }
   hosting_api_read_objects($named);
-  return array_map('hosting_api_task_facts', $rows);
+  module_load_include('inc', 'hosting_api', 'hosting_api.makes');
+  $makes = hosting_api_makes($rows);
+  $facts = array();
+  foreach ($rows as $i => $row) {
+    $facts[$i] = hosting_api_task_facts($row, $makes[$i]);
+  }
+  return $facts;
 }
 
 /**
@@ -409,8 +415,15 @@ function hosting_api_task_shown($task) {
 
 /**
  * What the interface says about a task, from its row or its loaded node.
+ *
+ * @param array|null $makes
+ *   What hosting_api_makes() says of it, where that was asked for many at once.
  */
-function hosting_api_task_facts($task) {
+function hosting_api_task_facts($task, $makes = NULL) {
+  if ($makes === NULL) {
+    module_load_include('inc', 'hosting_api', 'hosting_api.makes');
+    list($makes) = hosting_api_makes(array($task));
+  }
   $object = hosting_api_object($task->rid);
   $started = $task->task_status != HOSTING_TASK_QUEUED ? hosting_api_time($task->executed) : NULL;
   return array(
@@ -424,6 +437,7 @@ function hosting_api_task_facts($task) {
     'created' => (int) $task->created,
     'started' => $started,
     'seconds' => ($started && isset($task->delta) && hosting_api_task_is_finished($task->task_status)) ? (int) $task->delta : NULL,
+    'makes' => $makes,
   );
 }
 

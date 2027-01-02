@@ -17,6 +17,7 @@ function drush_hosting_dispatch() {
   $now = REQUEST_TIME;
   hosting_queue_set_last_run('dispatch', $now);
   drush_log(dt("Dispatching queues."));
+  hosting_account_is_held_copy_note();
   $platform = node_load(HOSTING_OWN_PLATFORM);
   $root = $platform->publish_path;
 
