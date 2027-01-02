@@ -1190,6 +1190,68 @@ function hosting_allow_domain($url, $params = array()) {
 }
 
 /**
+ * Why no scheduled job of this panel's sites starts by itself now.
+ *
+ * Asked by the queues of the sites' own cron and of CiviCRM's jobs. They pass
+ * the sites over and change nothing of them, so each has its interval again
+ * as soon as the reason is gone. The panel's own cron goes on, and a job run
+ * by hand is no matter of this.
+ *
+ * @return string
+ *   'server' while root's switch for a quiet server is there,
+ *   /data/conf/sites-cron-off.ctrl; 'copy' while this account is a copy whose
+ *   original still serves and runs the same jobs; '' otherwise.
+ */
+function hosting_scheduled_jobs_held() {
+  // One run of a queue can last many minutes: never from PHP's own cache.
+  clearstatcache();
+  if (file_exists('/data/conf/sites-cron-off.ctrl')) {
+    return 'server';
+  }
+  // The web server cannot enter the account's folder of logs: a page says what
+  // the dispatcher noted a minute ago at most.
+  $copy = (PHP_SAPI === 'cli') ? hosting_account_is_held_copy() : variable_get('hosting_account_is_held_copy', 0);
+  return $copy ? 'copy' : '';
+}
+
+/**
+ * Whether this account is held as a copy of one that serves elsewhere.
+ *
+ * xcopy's import puts log/xcopy_jobs_held.txt in the account's folder before
+ * the copied panel runs for the first time, and it stays until somebody
+ * removes it, when the copy takes over from the original. Only the backend
+ * user can tell. Its name is enough: a link that leads nowhere holds as well.
+ */
+function hosting_account_is_held_copy() {
+  $homes = array();
+  if (!empty($_SERVER['HOME']) && is_string($_SERVER['HOME'])) {
+    $homes[] = rtrim($_SERVER['HOME'], '/');
+  }
+  if (defined('DRUPAL_ROOT') && preg_match('@^(/.+)/aegir/distro/[^/]+$@', rtrim(DRUPAL_ROOT, '/'), $match)) {
+    $homes[] = $match[1];
+  }
+  foreach (array_unique($homes) as $home) {
+    $file = $home . '/log/xcopy_jobs_held.txt';
+    if (file_exists($file) || is_link($file)) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * Notes for the panel's pages whether this account is held as a copy.
+ *
+ * Called by the dispatcher every minute; written only when it changed.
+ */
+function hosting_account_is_held_copy_note() {
+  $copy = hosting_account_is_held_copy() ? 1 : 0;
+  if ((int) variable_get('hosting_account_is_held_copy', 0) !== $copy) {
+    variable_set('hosting_account_is_held_copy', $copy);
+  }
+}
+
+/**
  * This control panel's names map, read once a request.
  *
  * @return array
